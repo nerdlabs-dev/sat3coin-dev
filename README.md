@@ -24,5 +24,3 @@ NerdLabs Support
 https://www.crypto-city.com/index.php/nerdlabs001/
 or
 https://discord.gg/BXeA2vX
-
-Hello world! (webhook test)

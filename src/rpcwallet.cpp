@@ -8,6 +8,7 @@
 #include "bitcoinrpc.h"
 #include "init.h"
 #include "base58.h"
+#include "stakereport.h"
 #include <boost/lexical_cast.hpp>
 
 using namespace json_spirit;
@@ -91,10 +92,15 @@ Value getinfo(const Array& params, bool fHelp)
     obj.push_back(Pair("newmint",       ValueFromAmount(pwalletMain->GetNewMint())));
     obj.push_back(Pair("stake",         ValueFromAmount(pwalletMain->GetStake())));
     obj.push_back(Pair("blocks",        (int)nBestHeight));
+    // coins in existence; block explorers (eIquidus "GETINFO" supply) read this
+    obj.push_back(Pair("moneysupply",   ValueFromAmount(pindexBest ? pindexBest->nMoneySupply : 0)));
     obj.push_back(Pair("timeoffset",    (boost::int64_t)GetTimeOffset()));
     obj.push_back(Pair("connections",   (int)vNodes.size()));
     obj.push_back(Pair("proxy",         (proxy.first.IsValid() ? proxy.first.ToStringIPPort() : string())));
-    obj.push_back(Pair("ip",            addrSeenByPeer.ToStringIP()));
+    // Our public address as we advertise it (from -externalip, UPnP, or what
+    // peers agree they see us at); before that's known, what the last peer said
+    CAddress addrPublic = GetLocalAddress(NULL);
+    obj.push_back(Pair("ip",            addrPublic.IsRoutable() ? addrPublic.ToStringIP() : addrSeenByPeer.ToStringIP()));
 
     diff.push_back(Pair("proof-of-work",  GetDifficulty()));
     diff.push_back(Pair("proof-of-stake", GetDifficulty(GetLastBlockIndex(pindexBest, true))));
@@ -111,6 +117,56 @@ Value getinfo(const Array& params, bool fHelp)
     return obj;
 }
 
+Value getwalletinfo(const Array& params, bool fHelp)
+{
+    if (fHelp || params.size() != 0)
+        throw runtime_error(
+            "getwalletinfo\n"
+            "Returns wallet state: walletversion, balance, unconfirmed_balance,\n"
+            "immature_balance, stake, txcount, keypoololdest, keypoolsize,\n"
+            "unlocked_until (if encrypted; 0 when locked), paytxfee.");
+
+    Object obj;
+    obj.push_back(Pair("walletversion",      pwalletMain->GetVersion()));
+    obj.push_back(Pair("balance",            ValueFromAmount(pwalletMain->GetBalance())));
+    obj.push_back(Pair("unconfirmed_balance", ValueFromAmount(pwalletMain->GetUnconfirmedBalance())));
+    obj.push_back(Pair("immature_balance",   ValueFromAmount(pwalletMain->GetImmatureBalance())));
+    obj.push_back(Pair("stake",              ValueFromAmount(pwalletMain->GetStake())));
+    {
+        LOCK(pwalletMain->cs_wallet);
+        obj.push_back(Pair("txcount",        (int)pwalletMain->mapWallet.size()));
+    }
+    obj.push_back(Pair("keypoololdest",      (boost::int64_t)pwalletMain->GetOldestKeyPoolTime()));
+    obj.push_back(Pair("keypoolsize",        (int)pwalletMain->GetKeyPoolSize()));
+    if (pwalletMain->IsCrypted())
+        obj.push_back(Pair("unlocked_until", (boost::int64_t)nWalletUnlockTime / 1000));
+    obj.push_back(Pair("paytxfee",           ValueFromAmount(nTransactionFee)));
+    return obj;
+}
+
+double GetPoSKernelPS2(const CBlockIndex* pindex)
+{
+    int nPoSInterval = 72;
+    double dStakeKernelsTriedAvg = 0;
+    int nStakesHandled = 0, nStakesTime = 0;
+
+    const CBlockIndex* pindexPrevStake = NULL;
+
+    while (pindex && nStakesHandled < nPoSInterval)
+    {
+        if (pindex->IsProofOfStake())
+        {
+            dStakeKernelsTriedAvg += GetDifficulty(pindex) * 4294967296.0;
+            nStakesTime += pindexPrevStake ? (pindexPrevStake->nTime - pindex->nTime) : 0;
+            pindexPrevStake = pindex;
+            nStakesHandled++;
+        }
+
+        pindex = pindex->pprev;
+    }
+
+    return nStakesTime ? dStakeKernelsTriedAvg / nStakesTime : 0;
+}
 
 Value getnewpubkey(const Array& params, bool fHelp)
 {
@@ -788,7 +844,7 @@ Value addmultisigaddress(const Array& params, bool fHelp)
     if ((int)keys.size() < nRequired)
         throw runtime_error(
             strprintf("not enough keys supplied "
-                      "(got %"PRIszu" keys, but need at least %d to redeem)", keys.size(), nRequired));
+                      "(got %" PRIszu " keys, but need at least %d to redeem)", keys.size(), nRequired));
     std::vector<CKey> pubkeys;
     pubkeys.resize(keys.size());
     for (unsigned int i = 0; i < keys.size(); i++)
@@ -1309,7 +1365,7 @@ Value gettransaction(const Array& params, bool fHelp)
             else
             {
                 entry.push_back(Pair("blockhash", hashBlock.GetHex()));
-                map<uint256, CBlockIndex*>::iterator mi = mapBlockIndex.find(hashBlock);
+                BlockMap::iterator mi = mapBlockIndex.find(hashBlock);
                 if (mi != mapBlockIndex.end() && (*mi).second)
                 {
                     CBlockIndex* pindex = (*mi).second;
@@ -1351,7 +1407,7 @@ Value keypoolrefill(const Array& params, bool fHelp)
             "Fills the keypool."
             + HelpRequiringPassphrase());
 
-    unsigned int nSize = max(GetArg("-keypool", 100), (int64_t)0);
+    unsigned int nSize = max(GetArg("-keypool", 1000), (int64_t)0);
     if (params.size() > 0) {
         if (params[0].get_int() < 0)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, expected valid size");
@@ -1967,7 +2023,7 @@ Value multisend(const Array &params, bool fHelp)
 
             "****************************************************************\n"
             "TO CREATE OR ADD TO THE MULTISEND VECTOR:\n"
-            "multisend <1337 Address> <percent>\n"
+            "multisend <Sat3coin Address> <percent>\n"
             "This will add a new address to the MultiSend vector\n"
             "Percent is a whole number 1 to 100.\n"
             "****************************************************************\n"
@@ -1977,7 +2033,7 @@ Value multisend(const Array &params, bool fHelp)
     string strAddress = params[0].get_str();
     CBitcoinAddress address(strAddress);
     if (!address.IsValid())
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid 1337 address");
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Sat3coin address");
     if (boost::lexical_cast<int>(params[1].get_str()) < 0)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, expected valid percentage");
     if (pwalletMain->IsLocked())
@@ -2022,168 +2078,40 @@ Value multisend(const Array &params, bool fHelp)
     return printMultiSend();
 }
 
-
-// getstakereport
-struct StakePeriodRange_T {
-    int64_t Start;
-    int64_t End;
-    int64_t Total;
-    int Count;
-    string Name;
-};
-
-typedef vector<StakePeriodRange_T> vStakePeriodRange_T;
-
-    // **em52: Get total coins staked on given period
-    // inspired from CWallet::GetStake()
-    // Parameter aRange = Vector with given limit date, and result
-    // return int =  Number of Wallet's elements analyzed
-int GetsStakeSubTotal(vStakePeriodRange_T& aRange)
+// getstakereport: this wallet's staking earnings per day and per period
+static Object StakePeriodToJSON(const StakePeriod& p, bool fWithDate)
 {
-    int nElement = 0;
-    int64_t nAmount = 0;
-
-    const CWalletTx* pcoin;
-
-    vStakePeriodRange_T::iterator vIt;
-
-    // scan the entire wallet transactions
-    for (map<uint256, CWalletTx>::const_iterator it = pwalletMain->mapWallet.begin();
-         it != pwalletMain->mapWallet.end();
-         ++it)
-    {
-        pcoin = &(*it).second;
-
-        // skip orphan block or immature
-        if  ((!pcoin->GetDepthInMainChain()) || (pcoin->GetBlocksToMaturity()>0))
-            continue;
-
-        // skip transaction other than POS block
-        if (!(pcoin->IsCoinStake()))
-            continue;
-
-        nElement++;
-
-        // use the cached amount if available
-        if (pcoin->fCreditCached && pcoin->fDebitCached)
-            nAmount = pcoin->nCreditCached - pcoin->nDebitCached;
-        else
-            nAmount = pcoin->GetCredit() - pcoin->GetDebit();
-
-        // scan the range
-        for(vIt=aRange.begin(); vIt != aRange.end(); vIt++)
-        {
-            if (pcoin->nTime >= vIt->Start)
-            {
-                if (! vIt->End)
-                {   // Manage Special case
-                    vIt->Start = pcoin->nTime;
-                    vIt->Total = nAmount;
-                }
-                else if (pcoin->nTime <= vIt->End)
-                {
-                    vIt->Count++;
-                    vIt->Total += nAmount;
-                }
-            }
-        }
-
-    }
-    return nElement;
+    Object o;
+    if (fWithDate)
+        o.push_back(Pair("date", p.strName));
+    o.push_back(Pair("amount", ValueFromAmount(p.nAmount)));
+    o.push_back(Pair("stakes", p.nCount));
+    return o;
 }
 
-    // prepare range for stake report
-vStakePeriodRange_T PrepareRangeForStakeReport()
-{
-    vStakePeriodRange_T aRange;
-    StakePeriodRange_T x;
-
-    struct tm Loc_MidNight;
-
-    int64_t n1Hour = 60*60;
-    int64_t n1Day = 24 * n1Hour;
-
-    int64_t nToday = GetTime();
-    time_t CurTime = nToday;
-
-    localtime_r(&CurTime, &Loc_MidNight);
-    Loc_MidNight.tm_hour = 0;
-    Loc_MidNight.tm_min = 0;
-    Loc_MidNight.tm_sec = 0;  // set midnight
-
-    x.Start = mktime(&Loc_MidNight);
-    x.End   = nToday;
-    x.Count = 0;
-    x.Total = 0;
-
-    // prepare last single 30 day Range
-    for(int i=0; i<30; i++)
-    {
-        x.Name = DateTimeStrFormat(x.Start);
-
-        aRange.push_back(x);
-
-        x.End    = x.Start - 1;
-        x.Start -= n1Day;
-    }
-
-    // prepare subtotal range of last 24H, 1 week, 30 days, 1 years
-    int GroupDays[4][2] = { {1 ,0}, {7 ,0 }, {30, 0}, {365, 0}};
-    string sGroupName[] = {"24H", "7 Days", "30 Days", "365 Days" };
-
-    nToday = GetTime();
-
-    for(int i=0; i<4; i++)
-    {
-        x.Start = nToday - GroupDays[i][0] * n1Day;
-        x.End   = nToday - GroupDays[i][1] * n1Day;
-        x.Name = "Last " + sGroupName[i];
-
-        aRange.push_back(x);
-    }
-
-    // Special case. not a subtotal, but last stake
-    x.End  = 0;
-    x.Start = 0;
-    x.Name = "Latest Stake";
-    aRange.push_back(x);
-
-return aRange;
-}
-
-    // getstakereport: return SubTotal of the staked coin in last 24H, 7 days, etc.. of all owns address
 Value getstakereport(const Array& params, bool fHelp)
 {
-    if ((params.size()>0) || (fHelp))
+    if (fHelp || params.size() != 0)
         throw runtime_error(
             "getstakereport\n"
-            "List last single 30 day stake subtotal and last 24h, 7, 30, 365 day subtotal.\n");
+            "This wallet's staking earnings: per day for the last 30 days (local time,\n"
+            "today first) and over the last 24 hours, 7, 30 and 365 days. Amounts are\n"
+            "the net reward to this wallet, including stakes that are still maturing.");
 
-    vStakePeriodRange_T aRange = PrepareRangeForStakeReport();
-
-    // get subtotal calc
-    int64_t nTook = GetTimeMillis();
-    int nItemCounted = GetsStakeSubTotal(aRange);
-    nTook = GetTimeMillis() - nTook;
+    StakeReport report;
+    GetStakeReport(pwalletMain, report, false);
 
     Object result;
-
-    vStakePeriodRange_T::iterator vIt;
-
-    // report it
-    for(vIt = aRange.begin(); vIt != aRange.end(); vIt++)
-    {
-        result.push_back(Pair(vIt->Name, FormatMoney(vIt->Total).c_str()));
-    }
-
-    vIt--;
-    result.push_back(Pair("Latest Time",
-       vIt->Start ? DateTimeStrFormat(vIt->Start).c_str() :
-       "Never"));
-
-    // report element counted / time took
-    result.push_back(Pair("Stake counted", nItemCounted));
-    result.push_back(Pair("time took (ms)",  nTook ));
-
-    return  result;
+    BOOST_FOREACH(const StakePeriod& p, report.vTotals)
+        result.push_back(Pair(p.strName, StakePeriodToJSON(p, false)));
+    Array days;
+    BOOST_FOREACH(const StakePeriod& p, report.vDays)
+        days.push_back(StakePeriodToJSON(p, true));
+    result.push_back(Pair("days", days));
+    result.push_back(Pair("latesttime", report.nLatestTime ? DateTimeStrFormat(report.nLatestTime) : string("never")));
+    result.push_back(Pair("latestamount", ValueFromAmount(report.nLatestAmount)));
+    result.push_back(Pair("maturingamount", ValueFromAmount(report.nMaturingAmount)));
+    result.push_back(Pair("maturingstakes", report.nMaturingCount));
+    result.push_back(Pair("stakescounted", report.nStakesCounted));
+    return result;
 }

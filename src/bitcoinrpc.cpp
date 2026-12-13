@@ -13,6 +13,7 @@
 
 #undef printf
 #include <boost/asio.hpp>
+#include <boost/version.hpp>
 #include <boost/asio/ip/v6_only.hpp>
 #include <boost/bind.hpp>
 #include <boost/filesystem.hpp>
@@ -23,6 +24,8 @@
 #include <boost/asio/ssl.hpp>
 #include <boost/filesystem/fstream.hpp>
 #include <boost/shared_ptr.hpp>
+#include <cerrno>
+#include <limits>
 #include <list>
 
 #define printf OutputDebugStringF
@@ -35,6 +38,19 @@ using namespace json_spirit;
 void ThreadRPCServer2(void* parg);
 
 static std::string strRPCUserColonPass;
+
+// The RPC code uses the Asio API introduced in Boost 1.66 (io_context,
+// resolver results, max_listen_connections); Boost 1.87 removed the older one.
+#if BOOST_VERSION < 106600
+#error "Sat3coin needs Boost 1.66 or newer"
+#endif
+
+// Boost 1.70 removed get_io_service(); reach the io_context through the executor
+#if BOOST_VERSION >= 107000
+#define GetIOService(s) ((boost::asio::io_context&)(s).get_executor().context())
+#else
+#define GetIOService(s) ((s).get_io_service())
+#endif
 
 const Object emptyobj;
 
@@ -107,6 +123,72 @@ int64_t AmountFromValue(const Value& value)
 Value ValueFromAmount(int64_t amount)
 {
     return (double)amount / (double)COIN;
+}
+
+// Lenient parameter reading. JSON-RPC clients (block explorers, pools,
+// scripts) send numbers and booleans as different JSON types: verbose=1 or
+// true, and eIquidus sends parameters from its settings file as strings.
+int64_t ParamInt64(const Value& value, const std::string& strName)
+{
+    switch (value.type())
+    {
+    case int_type:
+        return value.get_int64();
+    case real_type:
+    {
+        double d = value.get_real();
+        if (d != floor(d) || d > 9.2e18 || d < -9.2e18)
+            throw JSONRPCError(RPC_TYPE_ERROR, strName + " must be a whole number");
+        return (int64_t)d;
+    }
+    case bool_type:
+        return value.get_bool() ? 1 : 0;
+    case str_type:
+    {
+        const std::string& str = value.get_str();
+        char* pend = NULL;
+        errno = 0;
+        long long n = strtoll(str.c_str(), &pend, 10);
+        if (str.empty() || *pend != 0 || errno != 0)
+            throw JSONRPCError(RPC_TYPE_ERROR, strName + " must be a whole number");
+        return n;
+    }
+    default:
+        throw JSONRPCError(RPC_TYPE_ERROR, strName + " must be a whole number");
+    }
+}
+
+int ParamInt(const Value& value, const std::string& strName)
+{
+    int64_t n = ParamInt64(value, strName);
+    if (n > std::numeric_limits<int>::max() || n < std::numeric_limits<int>::min())
+        throw JSONRPCError(RPC_TYPE_ERROR, strName + " is out of range");
+    return (int)n;
+}
+
+bool ParamBool(const Value& value, const std::string& strName)
+{
+    switch (value.type())
+    {
+    case bool_type:
+        return value.get_bool();
+    case int_type:
+        return value.get_int64() != 0;
+    case real_type:
+        return value.get_real() != 0;
+    case str_type:
+    {
+        std::string str = value.get_str();
+        if (str == "true" || str == "1")
+            return true;
+        if (str == "false" || str == "0" || str == "")
+            return false;
+        break;
+    }
+    default:
+        break;
+    }
+    throw JSONRPCError(RPC_TYPE_ERROR, strName + " must be true or false");
 }
 
 std::string HexBits(unsigned int nBits)
@@ -242,6 +324,27 @@ static const CRPCCommand vRPCCommands[] =
     { "getblockcount",          &getblockcount,          true,   false },
     { "getconnectioncount",     &getconnectioncount,     true,   false },
     { "getpeerinfo",            &getpeerinfo,            true,   false },
+    { "ping",                  &ping,                    true,  true },
+    { "addnode",               &addnode,                 true,  true },
+    { "getaddednodeinfo",      &getaddednodeinfo,        true,  true },
+    { "disconnectnode",        &disconnectnode,          true,  true },
+    { "getnettotals",          &getnettotals,            true,  true },
+    { "getnetworkinfo",        &getnetworkinfo,          true,  true },
+    { "setban",                &setban,                  true,  true },
+    { "listbanned",            &listbanned,              true,  true },
+    { "clearbanned",           &clearbanned,             true,  true },
+    { "uptime",                &uptime,                  true,  true },
+    { "getblockchaininfo",     &getblockchaininfo,       true,  false },
+    { "getblockheader",        &getblockheader,          false, false },
+    { "getmempoolinfo",        &getmempoolinfo,          true,  true },
+    { "gettxout",              &gettxout,                false, false },
+    { "gettxoutsetinfo",       &gettxoutsetinfo,         true,  true },
+    { "getsupply",             &getsupply,               true,  false },
+    { "getmaxmoney",           &getmaxmoney,             true,  true },
+    { "getnetworkhashps",      &getnetworkhashps,        true,  true },
+    { "getwalletinfo",         &getwalletinfo,           true,  false },
+    { "getdescriptorinfo",     &getdescriptorinfo,       true,  true },
+    { "deriveaddresses",       &deriveaddresses,         true,  true },
     { "getdifficulty",          &getdifficulty,          true,   false },
     { "getinfo",                &getinfo,                true,   false },
     { "getsubsidy",             &getsubsidy,             true,   false },
@@ -397,7 +500,7 @@ static string HTTPReply(int nStatus, const string& strMsg, bool keepalive)
             "HTTP/1.1 %d %s\r\n"
             "Date: %s\r\n"
             "Connection: %s\r\n"
-            "Content-Length: %"PRIszu"\r\n"
+            "Content-Length: %" PRIszu "\r\n"
             "Content-Type: application/json\r\n"
             "Server: sat3coin-json-rpc/%s\r\n"
             "\r\n"
@@ -546,17 +649,16 @@ void ErrorReply(std::ostream& stream, const Object& objError, const Value& id)
 
 bool ClientAllowed(const boost::asio::ip::address& address)
 {
-    // Make sure that IPv4-compatible and IPv4-mapped IPv6 addresses are treated as IPv4 addresses
-    if (address.is_v6()
-     && (address.to_v6().is_v4_compatible()
-      || address.to_v6().is_v4_mapped()))
-        return ClientAllowed(address.to_v6().to_v4());
+    // Make sure that IPv4-mapped IPv6 addresses are treated as IPv4 addresses
+    // (the deprecated IPv4-compatible form is no longer supported by Boost)
+    if (address.is_v6() && address.to_v6().is_v4_mapped())
+        return ClientAllowed(asio::ip::make_address_v4(asio::ip::v4_mapped, address.to_v6()));
 
     if (address == asio::ip::address_v4::loopback()
      || address == asio::ip::address_v6::loopback()
      || (address.is_v4()
          // Check whether IPv4 addresses match 127.0.0.0/8 (loopback subnet)
-      && (address.to_v4().to_ulong() & 0xff000000) == 0x7f000000))
+      && (address.to_v4().to_uint() & 0xff000000) == 0x7f000000))
         return true;
 
     const string strAddress = address.to_string();
@@ -599,16 +701,13 @@ public:
     }
     bool connect(const std::string& server, const std::string& port)
     {
-        ip::tcp::resolver resolver(stream.get_io_service());
-        ip::tcp::resolver::query query(server.c_str(), port.c_str());
-        ip::tcp::resolver::iterator endpoint_iterator = resolver.resolve(query);
-        ip::tcp::resolver::iterator end;
+        ip::tcp::resolver resolver(GetIOService(stream));
         boost::system::error_code error = asio::error::host_not_found;
-        while (error && endpoint_iterator != end)
-        {
-            stream.lowest_layer().close();
-            stream.lowest_layer().connect(*endpoint_iterator++, error);
-        }
+        ip::tcp::resolver::results_type endpoints = resolver.resolve(server, port, error);
+        if (error)
+            return false;
+        // Try each resolved address in turn until one connects
+        asio::connect(stream.lowest_layer(), endpoints, error);
         if (error)
             return false;
         return true;
@@ -635,10 +734,10 @@ class AcceptedConnectionImpl : public AcceptedConnection
 {
 public:
     AcceptedConnectionImpl(
-            asio::io_service& io_service,
+            asio::io_context& io_context,
             ssl::context &context,
             bool fUseSSL) :
-        sslStream(io_service, context),
+        sslStream(io_context, context),
         _d(sslStream, fUseSSL),
         _stream(_d)
     {
@@ -705,7 +804,7 @@ static void RPCListen(boost::shared_ptr< basic_socket_acceptor<Protocol, SocketA
                    const bool fUseSSL)
 {
     // Accept connection
-    AcceptedConnectionImpl<Protocol>* conn = new AcceptedConnectionImpl<Protocol>(acceptor->get_io_service(), context, fUseSSL);
+    AcceptedConnectionImpl<Protocol>* conn = new AcceptedConnectionImpl<Protocol>(GetIOService(*acceptor), context, fUseSSL);
 
     acceptor->async_accept(
             conn->sslStream.lowest_layer(),
@@ -799,25 +898,25 @@ void ThreadRPCServer2(void* parg)
 
     const bool fUseSSL = GetBoolArg("-rpcssl");
 
-    asio::io_service io_service;
+    asio::io_context io_service;
 
-    ssl::context context(io_service, ssl::context::sslv23);
+    ssl::context context(ssl::context::sslv23);
     if (fUseSSL)
     {
         context.set_options(ssl::context::no_sslv2);
 
-        filesystem::path pathCertFile(GetArg("-rpcsslcertificatechainfile", "server.cert"));
-        if (!pathCertFile.is_complete()) pathCertFile = filesystem::path(GetDataDir()) / pathCertFile;
-        if (filesystem::exists(pathCertFile)) context.use_certificate_chain_file(pathCertFile.string());
+        boost::filesystem::path pathCertFile(GetArg("-rpcsslcertificatechainfile", "server.cert"));
+        if (!pathCertFile.is_absolute()) pathCertFile = boost::filesystem::path(GetDataDir()) / pathCertFile;
+        if (boost::filesystem::exists(pathCertFile)) context.use_certificate_chain_file(pathCertFile.string());
         else printf("ThreadRPCServer ERROR: missing server certificate file %s\n", pathCertFile.string().c_str());
 
-        filesystem::path pathPKFile(GetArg("-rpcsslprivatekeyfile", "server.pem"));
-        if (!pathPKFile.is_complete()) pathPKFile = filesystem::path(GetDataDir()) / pathPKFile;
-        if (filesystem::exists(pathPKFile)) context.use_private_key_file(pathPKFile.string(), ssl::context::pem);
+        boost::filesystem::path pathPKFile(GetArg("-rpcsslprivatekeyfile", "server.pem"));
+        if (!pathPKFile.is_absolute()) pathPKFile = boost::filesystem::path(GetDataDir()) / pathPKFile;
+        if (boost::filesystem::exists(pathPKFile)) context.use_private_key_file(pathPKFile.string(), ssl::context::pem);
         else printf("ThreadRPCServer ERROR: missing server private key file %s\n", pathPKFile.string().c_str());
 
         string strCiphers = GetArg("-rpcsslciphers", "TLSv1+HIGH:!SSLv2:!aNULL:!eNULL:!AH:!3DES:@STRENGTH");
-        SSL_CTX_set_cipher_list(context.impl(), strCiphers.c_str());
+        SSL_CTX_set_cipher_list(context.native_handle(), strCiphers.c_str());
     }
 
     // Try a dual IPv6/IPv4 socket, falling back to separate IPv4 and IPv6 sockets
@@ -840,7 +939,7 @@ void ThreadRPCServer2(void* parg)
         acceptor->set_option(boost::asio::ip::v6_only(loopback), v6_only_error);
 
         acceptor->bind(endpoint);
-        acceptor->listen(socket_base::max_connections);
+        acceptor->listen(socket_base::max_listen_connections);
 
         RPCListen(acceptor, context, fUseSSL);
         // Cancel outstanding listen-requests for this acceptor when shutting down
@@ -866,7 +965,7 @@ void ThreadRPCServer2(void* parg)
             acceptor->open(endpoint.protocol());
             acceptor->set_option(boost::asio::ip::tcp::acceptor::reuse_address(true));
             acceptor->bind(endpoint);
-            acceptor->listen(socket_base::max_connections);
+            acceptor->listen(socket_base::max_listen_connections);
 
             RPCListen(acceptor, context, fUseSSL);
             // Cancel outstanding listen-requests for this acceptor when shutting down
@@ -889,8 +988,16 @@ void ThreadRPCServer2(void* parg)
     }
 
     vnThreadsRunning[THREAD_RPCLISTENER]--;
+    // Wake up at least once a second so shutdown isn't held up waiting for
+    // the next RPC connection (run_one() alone blocks until one arrives)
     while (!fShutdown)
-        io_service.run_one();
+    {
+        if (io_service.run_one_for(boost::asio::chrono::seconds(1)) == 0 && io_service.stopped())
+        {
+            io_service.restart();
+            MilliSleep(100);
+        }
+    }
     vnThreadsRunning[THREAD_RPCLISTENER]++;
     StopRequests();
 }
@@ -1111,8 +1218,8 @@ Object CallRPC(const string& strMethod, const Array& params)
 
     // Connect to localhost
     bool fUseSSL = GetBoolArg("-rpcssl");
-    asio::io_service io_service;
-    ssl::context context(io_service, ssl::context::sslv23);
+    asio::io_context io_service;
+    ssl::context context(ssl::context::sslv23);
     context.set_options(ssl::context::no_sslv2);
     asio::ssl::stream<asio::ip::tcp::socket> sslStream(io_service, context);
     SSLIOStreamDevice<asio::ip::tcp> d(sslStream, fUseSSL);
@@ -1177,6 +1284,17 @@ void ConvertTo(Value& value, bool fAllowNull=false)
 }
 
 // Convert strings to command-specific RPC representation
+// Command line: take the parameter as JSON if it parses as JSON (true, 1,
+// 2.5), otherwise leave it a string. For parameters that accept several types.
+static void ConvertToJSONIfPossible(Value& value)
+{
+    if (value.type() != str_type)
+        return;
+    Value v;
+    if (read_string(value.get_str(), v) && v.type() != obj_type && v.type() != array_type)
+        value = v;
+}
+
 Array RPCConvertValues(const std::string &strMethod, const std::vector<std::string> &strParams)
 {
     Array params;
@@ -1198,9 +1316,7 @@ Array RPCConvertValues(const std::string &strMethod, const std::vector<std::stri
     if (strMethod == "listreceivedbyaccount"  && n > 0) ConvertTo<boost::int64_t>(params[0]);
     if (strMethod == "listreceivedbyaccount"  && n > 1) ConvertTo<bool>(params[1]);
     if (strMethod == "getbalance"             && n > 1) ConvertTo<boost::int64_t>(params[1]);
-    if (strMethod == "getblock"               && n > 1) ConvertTo<bool>(params[1]);
     if (strMethod == "getblockbynumber"       && n > 0) ConvertTo<boost::int64_t>(params[0]);
-    if (strMethod == "getblockbynumber"       && n > 1) ConvertTo<bool>(params[1]);
     if (strMethod == "getblockhash"           && n > 0) ConvertTo<boost::int64_t>(params[0]);
     if (strMethod == "move"                   && n > 2) ConvertTo<double>(params[2]);
     if (strMethod == "move"                   && n > 3) ConvertTo<boost::int64_t>(params[3]);
@@ -1229,7 +1345,19 @@ Array RPCConvertValues(const std::string &strMethod, const std::vector<std::stri
     if (strMethod == "listunspent"            && n > 0) ConvertTo<boost::int64_t>(params[0]);
     if (strMethod == "listunspent"            && n > 1) ConvertTo<boost::int64_t>(params[1]);
     if (strMethod == "listunspent"            && n > 2) ConvertTo<Array>(params[2]);
-    if (strMethod == "getrawtransaction"      && n > 1) ConvertTo<boost::int64_t>(params[1]);
+    if (strMethod == "getrawtransaction"      && n > 1) ConvertToJSONIfPossible(params[1]);
+    if (strMethod == "getblock"               && n > 1) ConvertToJSONIfPossible(params[1]);
+    if (strMethod == "getblockbynumber"       && n > 1) ConvertToJSONIfPossible(params[1]);
+    if (strMethod == "getblockheader"         && n > 1) ConvertTo<bool>(params[1]);
+    if (strMethod == "gettxout"               && n > 1) ConvertTo<boost::int64_t>(params[1]);
+    if (strMethod == "gettxout"               && n > 2) ConvertTo<bool>(params[2]);
+    if (strMethod == "getaddednodeinfo"       && n > 0) ConvertTo<bool>(params[0]);
+    if (strMethod == "disconnectnode"         && n > 1) ConvertTo<boost::int64_t>(params[1]);
+    if (strMethod == "setban"                 && n > 2) ConvertTo<boost::int64_t>(params[2]);
+    if (strMethod == "setban"                 && n > 3) ConvertTo<bool>(params[3]);
+    if (strMethod == "getnetworkhashps"       && n > 0) ConvertTo<boost::int64_t>(params[0]);
+    if (strMethod == "getnetworkhashps"       && n > 1) ConvertTo<boost::int64_t>(params[1]);
+    if (strMethod == "deriveaddresses"        && n > 1) ConvertToJSONIfPossible(params[1]);
     if (strMethod == "createrawtransaction"   && n > 0) ConvertTo<Array>(params[0]);
     if (strMethod == "createrawtransaction"   && n > 1) ConvertTo<Object>(params[1]);
     if (strMethod == "signrawtransaction"     && n > 1) ConvertTo<Array>(params[1], true);

@@ -371,7 +371,7 @@ string FormatMoney(int64_t n, bool fPlus)
     int64_t n_abs = (n > 0 ? n : -n);
     int64_t quotient = n_abs/COIN;
     int64_t remainder = n_abs%COIN;
-    string str = strprintf("%"PRId64".%08"PRId64, quotient, remainder);
+    string str = strprintf("%" PRId64 ".%08" PRId64, quotient, remainder);
 
     // Right-trim excess zeros before the decimal point:
     int nTrim = 0;
@@ -1073,13 +1073,68 @@ const boost::filesystem::path &GetDataDir(bool fNetSpecific)
 boost::filesystem::path GetConfigFile()
 {
     boost::filesystem::path pathConfigFile(GetArg("-conf", "sat3coin.conf"));
-    if (!pathConfigFile.is_complete()) pathConfigFile = GetDataDir(false) / pathConfigFile;
+    if (!pathConfigFile.is_absolute()) pathConfigFile = GetDataDir(false) / pathConfigFile;
     return pathConfigFile;
+}
+
+// Random bytes as hex, for the generated RPC login
+static std::string RandomHex(int nBytes)
+{
+    std::vector<unsigned char> vch(nBytes);
+    if (RAND_bytes(&vch[0], nBytes) != 1)
+        return "";
+    return HexStr(vch);
+}
+
+// On first start, when there's no sat3coin.conf (and no -conf was given), write
+// one with a random RPC user name and password, the RPC port, and RPC limited
+// to this computer. RPC itself stays off in the wallet (server=1 is left
+// commented out); the daemon turns it on by itself, and now has a login to
+// use. An existing file is never touched.
+static void CreateDefaultConfigFile()
+{
+    if (mapArgs.count("-conf"))
+        return;
+    boost::filesystem::path path = GetConfigFile();
+    // (A missing file is reported through ec, so ec alone isn't a reason to
+    // stop; fopen's "x" below refuses to overwrite a file that does exist.)
+    boost::system::error_code ec;
+    if (boost::filesystem::exists(path, ec))
+        return;
+
+    std::string strUser = RandomHex(6), strPassword = RandomHex(32);
+    if (strUser.empty() || strPassword.empty())
+        return;   // no randomness: better no file than a guessable login
+    bool fTestNetConf = GetBoolArg("-testnet", false);
+
+    FILE* file = fopen(path.string().c_str(), "wx");   // fails if it appeared meanwhile
+    if (!file)
+        return;
+    fprintf(file,
+        "# Sat3coin configuration file, made on the wallet's first start.\n"
+        "#\n"
+        "# RPC (for scripts, explorers and pools) is off in the wallet. To turn it\n"
+        "# on, remove the # in front of server=1 below and restart the wallet.\n"
+        "# The login below was generated at random for this wallet: keep this file\n"
+        "# private. rpcallowip=127.0.0.1 means only programs on this computer can\n"
+        "# use RPC.\n"
+        "\n"
+        "#server=1\n"
+        "rpcuser=sat3%s\n"
+        "rpcpassword=%s\n"
+        "rpcport=%d\n"
+        "rpcallowip=127.0.0.1\n",
+        strUser.c_str(), strPassword.c_str(), fTestNetConf ? 20042 : 40042);
+    fclose(file);
+#ifndef WIN32
+    boost::filesystem::permissions(path, boost::filesystem::owner_read | boost::filesystem::owner_write, ec);
+#endif
 }
 
 void ReadConfigFile(map<string, string>& mapSettingsRet,
                     map<string, vector<string> >& mapMultiSettingsRet)
 {
+    CreateDefaultConfigFile();
     boost::filesystem::ifstream streamConfig(GetConfigFile());
     if (!streamConfig.good())
         return; // No bitcoin.conf file is OK
@@ -1104,7 +1159,7 @@ void ReadConfigFile(map<string, string>& mapSettingsRet,
 boost::filesystem::path GetPidFile()
 {
     boost::filesystem::path pathPidFile(GetArg("-pid", "sat3coind.pid"));
-    if (!pathPidFile.is_complete()) pathPidFile = GetDataDir() / pathPidFile;
+    if (!pathPidFile.is_absolute()) pathPidFile = GetDataDir() / pathPidFile;
     return pathPidFile;
 }
 
@@ -1207,7 +1262,7 @@ void AddTimeData(const CNetAddr& ip, int64_t nTime)
 
     // Add data
     vTimeOffsets.input(nOffsetSample);
-    printf("Added time data, samples %d, offset %+"PRId64" (%+"PRId64" minutes)\n", vTimeOffsets.size(), nOffsetSample, nOffsetSample/60);
+    printf("Added time data, samples %d, offset %+" PRId64 " (%+" PRId64 " minutes)\n", vTimeOffsets.size(), nOffsetSample, nOffsetSample/60);
     if (vTimeOffsets.size() >= 5 && vTimeOffsets.size() % 2 == 1)
     {
         int64_t nMedian = vTimeOffsets.median();
@@ -1242,10 +1297,10 @@ void AddTimeData(const CNetAddr& ip, int64_t nTime)
         }
         if (fDebug) {
             BOOST_FOREACH(int64_t n, vSorted)
-                printf("%+"PRId64"  ", n);
+                printf("%+" PRId64 "  ", n);
             printf("|  ");
         }
-        printf("nTimeOffset = %+"PRId64"  (%+"PRId64" minutes)\n", nTimeOffset, nTimeOffset/60);
+        printf("nTimeOffset = %+" PRId64 "  (%+" PRId64 " minutes)\n", nTimeOffset, nTimeOffset/60);
     }
 }
 

@@ -53,15 +53,6 @@ namespace Checkpoints
            (2100000, uint256("0x989d12d44e99fc113e437a07f31c5b4c096ec21a4d06dc343d1cd9a9e737fdf4"))
            (2200000, uint256("0x5c53bd5a11346c5400849ca439357ae8f8c70df00be7c2f1617965552f679744"))
            (2300000, uint256("0x65908ff4e960e8f4f4855773fce222a66dfc1c97bc8a7e778a488b42319a3412"))
-
-
-
-
-
-
-
-
-
            ;
 
 
@@ -87,14 +78,14 @@ namespace Checkpoints
         return checkpoints.rbegin()->first;
     }
 
-    CBlockIndex* GetLastCheckpoint(const std::map<uint256, CBlockIndex*>& mapBlockIndex)
+    CBlockIndex* GetLastCheckpoint(const BlockMap& mapBlockIndex)
     {
         MapCheckpoints& checkpoints = (fTestNet ? mapCheckpointsTestnet : mapCheckpoints);
 
         BOOST_REVERSE_FOREACH(const MapCheckpoints::value_type& i, checkpoints)
         {
             const uint256& hash = i.second;
-            std::map<uint256, CBlockIndex*>::const_iterator t = mapBlockIndex.find(hash);
+            BlockMap::const_iterator t = mapBlockIndex.find(hash);
             if (t != mapBlockIndex.end())
                 return t->second;
         }
@@ -245,6 +236,14 @@ namespace Checkpoints
 
         if (nHeight > pindexSync->nHeight)
         {
+            // Fast path: when both the sync-checkpoint and the new block's parent
+            // are on our main chain, the parent descends from the checkpoint (the
+            // main chain is a single line). Without this, every new block walked
+            // back to the checkpoint one block at a time, which gets slower the
+            // further the chain grows past the checkpoint.
+            if (pindexSync->IsInMainChain() && pindexPrev->IsInMainChain())
+                return true;
+
             // trace back to same height as sync-checkpoint
             const CBlockIndex* pindex = pindexPrev;
             while (pindex->nHeight > pindexSync->nHeight)

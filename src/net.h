@@ -5,7 +5,9 @@
 #ifndef BITCOIN_NET_H
 #define BITCOIN_NET_H
 
+#include <atomic>
 #include <deque>
+#include <list>
 #include <boost/array.hpp>
 #include <boost/foreach.hpp>
 #include <openssl/rand.h>
@@ -26,17 +28,39 @@ extern int nBestHeight;
 
 
 
+/** Most requests we'll queue for one peer (mapAskFor) */
+static const unsigned int MAPASKFOR_MAX_SZ = 50000;
+
 inline unsigned int ReceiveBufferSize() { return 1000*GetArg("-maxreceivebuffer", 5*1000); }
 inline unsigned int SendBufferSize() { return 1000*GetArg("-maxsendbuffer", 1*1000); }
 
 void AddOneShot(std::string strDest);
 bool RecvLine(SOCKET hSocket, std::string& strLine);
-bool GetMyExternalIP(CNetAddr& ipRet);
+/** An outbound peer told us the address it sees us at; once peers in two
+ *  network groups agree, it becomes our public address */
+bool LearnLocalFromPeer(CNode* pnode, const CAddress& addrMe);
+/** True once after our public address was learned or changed */
+bool TakeLocalAddressChanged();
 void AddressCurrentlyConnected(const CService& addr);
 CNode* FindNode(const CNetAddr& ip);
 CNode* FindNode(const CService& ip);
 CNode* ConnectNode(CAddress addrConnect, const char *strDest = NULL);
 void MapPort();
+/** Is this the peer we're downloading the chain from? */
+bool IsSyncNode(const CNode* pnode);
+/** The wallet version a peer reports in its subversion, as major*10000 +
+ *  minor*100 + revision (3.0.0.1 = 30000); 0 if it can't be read */
+int PeerClientVersion(const CNode* pnode);
+/** Stop downloading from this peer and pick another (it's skipped for nSeconds) */
+void ReleaseSyncNode(CNode* pnode, int64_t nSeconds);
+/** Highest block height any connected peer is known to have (-1 if none) */
+int GetBestPeerHeight();
+/** The height peers in at least two networks agree on (a lone much taller peer
+ *  doesn't count, and claims are capped at what's plausible); -1 if no peers */
+int GetAgreedPeerHeight();
+/** True while we are well behind the height our peers agree on (set by the
+ *  message handler thread). We don't hand out blocks then. */
+extern std::atomic<bool> fCatchingUp;
 unsigned short GetListenPort();
 bool BindListenPort(const CService &bindAddr, std::string& strError=REF(std::string()));
 void StartNode(void* parg);
@@ -48,8 +72,7 @@ enum
     LOCAL_IF,     // address a local interface listens on
     LOCAL_BIND,   // address explicit bound to
     LOCAL_UPNP,   // address reported by UPnP
-    LOCAL_IRC,    // address reported by IRC (deprecated)
-    LOCAL_HTTP,   // address reported by whatismyip.com and similar
+    LOCAL_PEER,   // address that several outbound peers agree they see us at
     LOCAL_MANUAL, // address explicitly specified (-externalip=)
 
     LOCAL_MAX
@@ -64,6 +87,7 @@ bool SeenLocal(const CService& addr);
 bool IsLocal(const CService& addr);
 bool GetLocal(CService &addr, const CNetAddr *paddrPeer = NULL);
 bool IsReachable(const CNetAddr &addr);
+bool IsReachable(enum Network net);
 void SetReachable(enum Network net, bool fFlag = true);
 CAddress GetLocalAddress(const CNetAddr *paddrPeer = NULL);
 
@@ -126,12 +150,30 @@ extern std::deque<std::pair<int64_t, CInv> > vRelayExpiration;
 extern CCriticalSection cs_mapRelay;
 extern std::map<CInv, int64_t> mapAlreadyAskedFor;
 
+// Nodes from -addnode and the addnode RPC; ThreadOpenAddedConnections keeps
+// a connection open to each
+extern std::list<std::string> vAddedNodes;
+extern CCriticalSection cs_vAddedNodes;
+// Connect to a node (by address, or by name with strDest); used by addnode onetry
+bool OpenNetworkConnection(const CAddress& addrConnect, CSemaphoreGrant *grantOutbound = NULL, const char *strDest = NULL, bool fOneShot = false);
+// Wake ThreadOpenAddedConnections early (after addnode adds a node)
+void WakeAddedConnections();
+// Mark connected peers for disconnection: by id when nNodeId >= 0, otherwise
+// those whose address (ip:port, or name used to connect) is strAddr.
+// Returns how many were found.
+int DisconnectNodes(const std::string& strAddr, int nNodeId);
+// The addresses we advertise to peers, with their scores (getnetworkinfo)
+void GetLocalAddresses(std::vector<std::pair<CService, int> >& vAddr);
+// When the program started (uptime RPC)
+extern int64_t nStartupTime;
+
 
 
 
 class CNodeStats
 {
 public:
+    int nodeid;
     uint64_t nServices;
     int64_t nLastSend;
     int64_t nLastRecv;
@@ -141,7 +183,15 @@ public:
     std::string strSubVer;
     bool fInbound;
     int nStartingHeight;
+    int nKnownHeight;
     int nMisbehavior;
+    uint64_t nSendBytes;
+    uint64_t nRecvBytes;
+    double dPingTime;       // seconds, 0 if not measured yet
+    double dPingWait;       // seconds since an unanswered ping was sent, 0 if none
+    std::string addrLocal;
+    bool fSyncNode;
+    bool fAddedNode;
 };
 
 
@@ -178,6 +228,16 @@ public:
     bool fDisconnect;
     CSemaphoreGrant grantOutbound;
     int nRefCount;
+    int id;                 // unique per node while the program runs (getpeerinfo, disconnectnode)
+    uint64_t nSendBytes;    // bytes sent to / received from this peer
+    uint64_t nRecvBytes;
+    bool fAddedNode;        // connection made for an addnode entry
+
+    // Ping time measurement
+    uint64_t nPingNonceSent;    // nonce of the unanswered ping, 0 if none
+    int64_t nPingUsecStart;     // when it was sent (microseconds)
+    int64_t nPingUsecTime;      // last measured round trip (microseconds), 0 if none
+    bool fPingQueued;           // send a ping on the next SendMessages
 protected:
 
     // Denial-of-service detection/prevention
@@ -192,7 +252,20 @@ public:
     uint256 hashContinue;
     CBlockIndex* pindexLastGetBlocksBegin;
     uint256 hashLastGetBlocksEnd;
+    int64_t nLastGetBlocksTime; // when we last sent this peer a getblocks request
+    int nSyncStalls;            // stall watchdog firings in a row at the same height
+    int nSyncStallHeight;       // our height at the last firing
+    int nSyncContinueHeight;    // our height when we last asked for the next batch unprompted
+    int64_t nSyncAvoidUntil;    // don't pick this peer to sync from before this time
+    bool fStartSync;            // chosen as sync peer; send it getblocks next time round
     int nStartingHeight;
+    int nKnownHeight;           // highest block this peer is known to have: the height in
+                                // its version message, raised by blocks it sends or announces
+
+    // getdata requests still to be answered. Served as the send buffer drains
+    // instead of all at once, so one request for thousands of blocks can't
+    // load them all into memory together.
+    std::deque<CInv> vRecvGetData;
 
     // flood relay
     std::vector<CAddress> vAddrToSend;
@@ -227,11 +300,26 @@ public:
         fNetworkNode = false;
         fSuccessfullyConnected = false;
         fDisconnect = false;
+        id = nLastNodeId.fetch_add(1);
+        nSendBytes = 0;
+        nRecvBytes = 0;
+        fAddedNode = false;
+        nPingNonceSent = 0;
+        nPingUsecStart = 0;
+        nPingUsecTime = 0;
+        fPingQueued = false;
         nRefCount = 0;
         hashContinue = 0;
         pindexLastGetBlocksBegin = 0;
         hashLastGetBlocksEnd = 0;
+        nLastGetBlocksTime = 0;
+        nSyncStalls = 0;
+        nSyncStallHeight = -1;
+        nSyncContinueHeight = -1;
+        nSyncAvoidUntil = 0;
+        fStartSync = false;
         nStartingHeight = -1;
+        nKnownHeight = -1;
         fGetAddr = false;
         nMisbehavior = 0;
         hashCheckpointKnown = 0;
@@ -308,13 +396,20 @@ public:
         }
     }
 
-    void AskFor(const CInv& inv)
+    // fImmediate: request it now even if another peer was asked for it
+    // recently (normally a retry waits 2 minutes after the last request)
+    void AskFor(const CInv& inv, bool fImmediate = false)
     {
+        // Bound the per-peer request queue; a peer announcing more than this
+        // is either broken or trying to use up our memory
+        if (mapAskFor.size() > MAPASKFOR_MAX_SZ)
+            return;
+
         // We're using mapAskFor as a priority queue,
         // the key is the earliest time the request can be sent
         int64_t& nRequestTime = mapAlreadyAskedFor[inv];
         if (fDebugNet)
-            printf("askfor %s   %"PRId64" (%s)\n", inv.ToString().c_str(), nRequestTime, DateTimeStrFormat("%H:%M:%S", nRequestTime/1000000).c_str());
+            printf("askfor %s   %" PRId64 " (%s)\n", inv.ToString().c_str(), nRequestTime, DateTimeStrFormat("%H:%M:%S", nRequestTime/1000000).c_str());
 
         // Make sure not to reuse time indexes to keep things in the same order
         int64_t nNow = (GetTime() - 1) * 1000000;
@@ -324,7 +419,7 @@ public:
         nLastTime = nNow;
 
         // Each retry is 2 minutes after the last
-        nRequestTime = std::max(nRequestTime + 2 * 60 * 1000000, nNow);
+        nRequestTime = fImmediate ? nNow : std::max(nRequestTime + 2 * 60 * 1000000, nNow);
         mapAskFor.insert(std::make_pair(nRequestTime, inv));
     }
 
@@ -630,8 +725,19 @@ public:
     // dangerous, because it can cause a network split
     // between nodes running old code and nodes running
     // new code.
-    static void ClearBanned(); // needed for unit testing
+    static void ClearBanned();
     static bool IsBanned(CNetAddr ip);
+    // Ban an address until nUntil (unix time); used by setban
+    static void Ban(const CNetAddr& ip, int64_t nUntil);
+    // Remove a ban; false if the address wasn't banned
+    static bool Unban(const CNetAddr& ip);
+    // Current bans (expired ones are dropped)
+    static void GetBanned(std::map<CNetAddr, int64_t>& banned);
+
+    static std::atomic<int> nLastNodeId;
+    // Total bytes sent and received on all connections since startup
+    static std::atomic<uint64_t> nTotalBytesSent;
+    static std::atomic<uint64_t> nTotalBytesRecv;
     bool Misbehaving(int howmuch); // 1 == a little, 100 == a lot
     void copyStats(CNodeStats &stats);
 };

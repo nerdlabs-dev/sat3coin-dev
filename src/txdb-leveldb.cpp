@@ -25,37 +25,48 @@ using namespace boost;
 
 leveldb::DB *txdb; // global pointer for LevelDB object instance
 
+// Default for -dbcache, in MiB. 25 MiB went to the read cache alone and
+// LevelDB's 4 MiB default write buffer was left, so during sync the database
+// was compacting constantly.
+static const int DEFAULT_DB_CACHE_MIB = 100;
+
 static leveldb::Options GetOptions() {
     leveldb::Options options;
-    int nCacheSizeMB = GetArg("-dbcache", 25);
-    options.block_cache = leveldb::NewLRUCache(nCacheSizeMB * 1048576);
+    int64_t nCacheSize = std::max((int64_t)4, GetArg("-dbcache", DEFAULT_DB_CACHE_MIB)) * 1048576;
+    // Half for reading, a quarter for each of the (up to two) write buffers
+    options.block_cache = leveldb::NewLRUCache(nCacheSize / 2);
+    options.write_buffer_size = nCacheSize / 4;
     options.filter_policy = leveldb::NewBloomFilterPolicy(10);
+#if defined(WIN32) || defined(MAC_OSX) || defined(__APPLE__)
+    // Windows and macOS have low per-process open file limits by default
+    options.max_open_files = 64;
+#endif
     return options;
 }
 
 void init_blockindex(leveldb::Options& options, bool fRemoveOld = false) {
     // First time init.
-    filesystem::path directory = GetDataDir() / "txleveldb";
+    boost::filesystem::path directory = GetDataDir() / "txleveldb";
 
     if (fRemoveOld) {
-        filesystem::remove_all(directory); // remove directory
+        boost::filesystem::remove_all(directory); // remove directory
         unsigned int nFile = 1;
 
         while (true)
         {
-            filesystem::path strBlockFile = GetDataDir() / strprintf("blk%04u.dat", nFile);
+            boost::filesystem::path strBlockFile = BlockFilePath(nFile);
 
             // Break if no such file
-            if( !filesystem::exists( strBlockFile ) )
+            if( !boost::filesystem::exists( strBlockFile ) )
                 break;
 
-            filesystem::remove(strBlockFile);
+            boost::filesystem::remove(strBlockFile);
 
             nFile++;
         }
     }
 
-    filesystem::create_directory(directory);
+    boost::filesystem::create_directory(directory);
     printf("Opening LevelDB in %s\n", directory.string().c_str());
     leveldb::Status status = leveldb::DB::Open(options, directory.string(), &txdb);
     if (!status.ok()) {
@@ -78,9 +89,8 @@ CTxDB::CTxDB(const char* pszMode)
 
     bool fCreate = strchr(pszMode, 'c');
 
-    options = GetOptions();
+    options = GetOptions(); // already sets filter_policy (it was created twice, leaking one)
     options.create_if_missing = fCreate;
-    options.filter_policy = leveldb::NewBloomFilterPolicy(10);
 
     init_blockindex(options); // Init directory
     pdb = txdb;
@@ -310,7 +320,7 @@ static CBlockIndex *InsertBlockIndex(uint256 hash)
         return NULL;
 
     // Return existing
-    map<uint256, CBlockIndex*>::iterator mi = mapBlockIndex.find(hash);
+    BlockMap::iterator mi = mapBlockIndex.find(hash);
     if (mi != mapBlockIndex.end())
         return (*mi).second;
 
@@ -322,6 +332,52 @@ static CBlockIndex *InsertBlockIndex(uint256 hash)
     pindexNew->phashBlock = &((*mi).first);
 
     return pindexNew;
+}
+
+bool CTxDB::ScanTxIndex(const leveldb::Snapshot* snapshot, uint64_t& nTransactions, uint64_t& nTxOuts)
+{
+    nTransactions = 0;
+    nTxOuts = 0;
+    leveldb::ReadOptions options;
+    options.snapshot = snapshot;
+    options.fill_cache = false; // a one-off full scan; don't push everything else out of the cache
+    leveldb::Iterator* iterator = pdb->NewIterator(options);
+    CDataStream ssStartKey(SER_DISK, CLIENT_VERSION);
+    ssStartKey << make_pair(string("tx"), uint256(0));
+    iterator->Seek(ssStartKey.str());
+    bool fOk = true;
+    while (iterator->Valid())
+    {
+        if (fRequestShutdown)
+        {
+            fOk = false;
+            break;
+        }
+        CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+        ssKey.write(iterator->key().data(), iterator->key().size());
+        string strType;
+        ssKey >> strType;
+        if (strType != "tx")
+            break;
+        CDataStream ssValue(SER_DISK, CLIENT_VERSION);
+        ssValue.write(iterator->value().data(), iterator->value().size());
+        CTxIndex txindex;
+        ssValue >> txindex;
+        unsigned int nUnspent = 0;
+        for (unsigned int i = 0; i < txindex.vSpent.size(); i++)
+            if (txindex.vSpent[i].IsNull())
+                nUnspent++;
+        if (nUnspent > 0)
+        {
+            nTransactions++;
+            nTxOuts += nUnspent;
+        }
+        iterator->Next();
+    }
+    if (!iterator->status().ok())
+        fOk = false;
+    delete iterator;
+    return fOk;
 }
 
 bool CTxDB::LoadBlockIndex()
@@ -406,14 +462,34 @@ bool CTxDB::LoadBlockIndex()
         vSortedByHeight.push_back(make_pair(pindex->nHeight, pindex));
     }
     sort(vSortedByHeight.begin(), vSortedByHeight.end());
-    BOOST_FOREACH(const PAIRTYPE(int, CBlockIndex*)& item, vSortedByHeight)
+    // Each block's own trust doesn't depend on any other block, and working it
+    // out (big-number division) is a large part of this step, so do it on
+    // every core first; adding it up along the chain stays in order below.
+    std::vector<uint256> vTrust(vSortedByHeight.size());
     {
-        CBlockIndex* pindex = item.second;
-        pindex->nChainTrust = (pindex->pprev ? pindex->pprev->nChainTrust : 0) + pindex->GetBlockTrust();
+        unsigned int nThreads = std::max(1u, std::min(16u, boost::thread::hardware_concurrency()));
+        size_t nPer = (vSortedByHeight.size() + nThreads - 1) / nThreads;
+        boost::thread_group threads;
+        for (unsigned int t = 0; t < nThreads; t++)
+        {
+            size_t nBegin = t * nPer, nEnd = std::min(vSortedByHeight.size(), nBegin + nPer);
+            if (nBegin >= nEnd)
+                break;
+            threads.create_thread([&vSortedByHeight, &vTrust, nBegin, nEnd]() {
+                for (size_t i = nBegin; i < nEnd; i++)
+                    vTrust[i] = vSortedByHeight[i].second->GetBlockTrust();
+            });
+        }
+        threads.join_all();
+    }
+    for (size_t i = 0; i < vSortedByHeight.size(); i++)
+    {
+        CBlockIndex* pindex = vSortedByHeight[i].second;
+        pindex->nChainTrust = (pindex->pprev ? pindex->pprev->nChainTrust : 0) + vTrust[i];
         // NovaCoin: calculate stake modifier checksum
         pindex->nStakeModifierChecksum = GetStakeModifierChecksum(pindex);
         if (!CheckStakeModifierCheckpoints(pindex->nHeight, pindex->nStakeModifierChecksum))
-            return error("CTxDB::LoadBlockIndex() : Failed stake modifier checkpoint height=%d, modifier=0x%016"PRIx64, pindex->nHeight, pindex->nStakeModifier);
+            return error("CTxDB::LoadBlockIndex() : Failed stake modifier checkpoint height=%d, modifier=0x%016" PRIx64, pindex->nHeight, pindex->nStakeModifier);
     }
 
     // Load hashBestChain pointer to end of best chain
@@ -427,6 +503,8 @@ bool CTxDB::LoadBlockIndex()
         return error("CTxDB::LoadBlockIndex() : hashBestChain not found in the block index");
     pindexBest = mapBlockIndex[hashBestChain];
     nBestHeight = pindexBest->nHeight;
+    nBestHeightUI = nBestHeight;
+    nBestTimeUI = pindexBest->GetBlockTime();
     nBestChainTrust = pindexBest->nChainTrust;
 
     printf("LoadBlockIndex(): hashBestChain=%s  height=%d  trust=%s  date=%s\n",
