@@ -76,6 +76,9 @@ win32:QMAKE_LFLAGS *= -Wl,--dynamicbase -Wl,--nxcompat
 win32:QMAKE_LFLAGS *= -static
 # --large-address-aware only exists for 32-bit Windows (64-bit builds always are)
 win32:contains(QT_ARCH, i386):QMAKE_LFLAGS *= -Wl,--large-address-aware
+# _FORTIFY_SOURCE's checked memcpy/memset live in libssp for the 32-bit
+# (Ubuntu cross) MinGW; the 64-bit UCRT toolchain has them built in
+win32:contains(QT_ARCH, i386):LIBS += -lssp
 # i686-w64-mingw32
 win32:QMAKE_LFLAGS *= -static-libgcc -static-libstdc++
 
