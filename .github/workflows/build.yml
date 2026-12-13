@@ -1,31 +1,40 @@
 # Builds Sat3coin (SAT3) on GitHub's build machines:
-#   Linux    sat3coind (daemon) and sat3coin-qt (wallet)        Ubuntu 24.04, x86_64
-#   Windows  sat3coind.exe and sat3coin-qt.exe, self-contained  MSYS2 MinGW-w64, x86_64
-#   macOS    sat3coind for Apple Silicon and Intel,
-#            Sat3coin.app (in a .dmg) for Apple Silicon      Homebrew + Berkeley DB built here
+#   Linux         sat3coind and sat3coin-qt          Ubuntu 24.04, x86_64
+#   Ubuntu 18.04  sat3coind and sat3coin-qt          for older Linux (glibc 2.27)
+#   Windows       sat3coind.exe and sat3coin-qt.exe  64-bit, self-contained (MSYS2 UCRT64)
+#                 (32-bit Windows: build-win32.yml)
+#   macOS         sat3coind and Sat3coin.app (.dmg)  Apple Silicon and Intel
 # Each daemon is smoke-tested after it's built (contrib/ci/smoke-test.sh).
 # Builds use make -k so a failing build reports all of its errors at once.
 #
 # Every push keeps the binaries as downloadable "artifacts" on the run's page.
-# Pushing a version tag (e.g. v3.0.0.1) also publishes them as a GitHub release.
+# A release: push a version tag (git tag v1.4.0.1 && git push origin v1.4.0.1),
+# or run this workflow by hand (Actions > Build > Run workflow) with a release
+# tag. Every file is published as a .zip on the GitHub release, with
+# doc/release-notes-<version>.md as the notes if that file exists.
 
 name: Build
 
 # Documentation-only changes don't need new binaries (tag pushes always build)
 on:
   push:
-    branches: [ master, modern-build ]
+    branches: [ master ]
     tags: [ 'v*' ]
     paths-ignore: [ '**.md', 'doc/**', 'README', 'INSTALL', 'UPDATE-LOG' ]
   pull_request:
     paths-ignore: [ '**.md', 'doc/**', 'README', 'INSTALL', 'UPDATE-LOG' ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to build files for (e.g. v1.4.0.1): rebuilds an existing release, or creates it (and the tag) on this commit; leave empty for a normal build'
+        required: false
+        default: ''
 
-# A newer push to the same branch cancels a build that's still running;
-# release (tag) builds are never cancelled
+# A new commit cancels the older build of the same branch, but a release build
+# (tag, or release_tag given) has a group of its own and is never cancelled
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: build-${{ github.ref }}-${{ inputs.release_tag || 'ci' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.release_tag }}
 
 permissions:
   contents: read
@@ -304,21 +313,58 @@ jobs:
           name: sat3coin-qt-windows-x86_64
           path: sat3coin-qt.exe
 
+  # Ubuntu 18.04 builds, for older Linux systems: the daemon and the GUI wallet,
+  # built inside an Ubuntu 18.04 container (glibc 2.27, Qt 5.9), so they run on
+  # 18.04 and anything newer. GitHub no longer has 18.04 runners.
+  ubuntu1804:
+    name: Ubuntu 18.04 daemon and wallet
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build in an Ubuntu 18.04 container
+        run: |
+          docker run --rm -v "$PWD":/src -w /src ubuntu:18.04 bash contrib/ci/build-ubuntu1804.sh
+          sudo chown -R "$(id -u):$(id -g)" .
+
+      - name: Check the binaries
+        run: |
+          file src/sat3coind sat3coin-qt
+          ldd sat3coin-qt
+          # newest glibc symbol each needs (18.04 has 2.27)
+          for b in src/sat3coind sat3coin-qt; do
+            objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sat3coind-ubuntu18.04-x86_64
+          path: src/sat3coind
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sat3coin-qt-ubuntu18.04-x86_64
+          path: sat3coin-qt
+
+  # macOS: Apple Silicon and Intel, the daemon and the wallet app (.dmg). The
+  # app is signed ad hoc (not notarised), so the first time it's opened macOS
+  # asks: right-click > Open.
   macos:
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Homebrew's Qt 5 is only prebuilt for Apple Silicon on current
-          # macOS, so the wallet app is built there; Intel gets the daemon
+          # macos-15's Apple Silicon pool sometimes runs short of machines and
+          # cancels the job unstarted: retry-apple-silicon.yml re-runs it
           - runner: macos-15
             arch: arm64
             gui: true
           - runner: macos-15-intel
             arch: x86_64
-            gui: false
+            gui: true
     steps:
       - uses: actions/checkout@v4
 
@@ -329,8 +375,20 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install boost openssl@3 miniupnpc automake ccache
-          if [ "${{ matrix.gui }}" = "true" ]; then brew install qt@5 qrencode; fi
+          brew install boost openssl@3 miniupnpc automake ccache qrencode
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            brew install qt@5
+            echo "QTDIR=$(brew --prefix qt@5)" >> "$GITHUB_ENV"
+          else
+            # Homebrew's Qt 5 for Intel pulls in a long chain of rebuilds; Qt's
+            # own 5.15.2 binaries are Intel, so use those
+            pip3 install --break-system-packages aqtinstall
+            python3 -m aqt install-qt mac desktop 5.15.2 clang_64 -O "$RUNNER_TEMP/Qt"
+            QTDIR="$RUNNER_TEMP/Qt/5.15.2/clang_64"
+            # Qt 5.15.2 still links the AGL framework, which current macOS SDKs dropped
+            sed -i '' 's/-framework AGL//g' "$QTDIR/mkspecs/common/mac.conf"
+            echo "QTDIR=$QTDIR" >> "$GITHUB_ENV"
+          fi
 
       - uses: actions/cache@v4
         id: bdbcache
@@ -406,7 +464,7 @@ jobs:
         if: matrix.gui
         run: |
           export CCACHE_DIR="$RUNNER_TEMP/ccache"
-          QT="$(brew --prefix qt@5)"
+          QT="$QTDIR"
           # Link Boost, OpenSSL, miniupnpc and qrencode statically, so only Qt
           # has to be bundled into the app (macdeployqt misses the libraries
           # Homebrew's Boost loads from each other, and the app crashed at
@@ -437,7 +495,7 @@ jobs:
       - name: Package Sat3coin.app
         if: matrix.gui
         run: |
-          QT="$(brew --prefix qt@5)"
+          QT="$QTDIR"
           "$QT/bin/macdeployqt" Sat3coin.app -verbose=1
           # Copy in the libraries macdeployqt misses, and sign the app
           contrib/macdeploy/fix-bundle.sh Sat3coin.app
@@ -454,7 +512,12 @@ jobs:
             if otool -L "$f" | tail -n +2 | grep -vF "${ID:-no-install-name}" | grep -E '/(opt|usr/local)/'; then echo "  ^ in $f"; BAD=1; fi
           done < <(find Sat3coin.app -type f \( -name '*.dylib' -o -perm -u+x \) -exec sh -c 'file "$1" | grep -q Mach-O' _ {} \; -print)
           [ "$BAD" = 0 ] || { echo "Sat3coin.app uses libraries outside the app (listed above)"; exit 1; }
-          hdiutil create -volname Sat3coin -srcfolder Sat3coin.app -ov -format UDZO Sat3coin-macos-arm64.dmg
+          # hdiutil on GitHub's macOS runners sometimes fails with "Resource busy": retry
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname Sat3coin -srcfolder Sat3coin.app -ov -format UDZO "Sat3coin-macos-${{ matrix.arch }}.dmg" && break
+            [ "$i" = 5 ] && exit 1
+            echo "hdiutil failed, retrying in 15 s"; sleep 15
+          done
 
       # Start the packaged app (the runner has a desktop session; the app only
       # bundles the native platform plugin) and check it loads
@@ -484,35 +547,71 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.gui
         with:
-          name: Sat3coin-macos-arm64
-          path: Sat3coin-macos-arm64.dmg
+          name: Sat3coin-macos-${{ matrix.arch }}
+          path: Sat3coin-macos-${{ matrix.arch }}.dmg
 
+  # A version tag (e.g. v1.4.0.1), or a run started by hand with a release
+  # tag, publishes the binaries as a GitHub release, each file in a .zip (zip
+  # keeps the executable bit, so nobody needs chmod). The 32-bit Windows wallet
+  # comes from build-win32.yml and is added to the same release.
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ linux-daemon, linux-qt, windows, macos ]
+    # Publishes even when a macOS build didn't run: GitHub's Apple Silicon Macs
+    # are often short and cancel the job unstarted. Re-running the failed jobs
+    # of this run later adds the missing macOS zips to the same release.
+    if: >-
+      always() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') &&
+      needs.linux-daemon.result == 'success' && needs.linux-qt.result == 'success' &&
+      needs.windows.result == 'success' && needs.ubuntu1804.result == 'success'
+    needs: [ linux-daemon, linux-qt, windows, ubuntu1804, macos ]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      # for the release notes (doc/release-notes-<version>.md)
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          path: dist
 
-      - name: Name the files for the release
+      - name: Package the binaries
         run: |
-          mkdir release
-          cp artifacts/sat3coind-linux-x86_64/sat3coind            release/sat3coind-linux-x86_64
-          cp artifacts/sat3coin-qt-linux-x86_64/sat3coin-qt      release/sat3coin-qt-linux-x86_64
-          cp artifacts/sat3coind-windows-x86_64/sat3coind.exe      release/sat3coind-windows-x86_64.exe
-          cp artifacts/sat3coin-qt-windows-x86_64/sat3coin-qt.exe release/sat3coin-qt-windows-x86_64.exe
-          cp artifacts/sat3coind-macos-arm64/sat3coind             release/sat3coind-macos-arm64
-          cp artifacts/sat3coind-macos-x86_64/sat3coind            release/sat3coind-macos-x86_64
-          cp artifacts/Sat3coin-macos-arm64/Sat3coin-macos-arm64.dmg release/
-          chmod +x release/sat3coind-* release/sat3coin-qt-linux-x86_64
-          cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          mkdir out
+          # Each file goes in its own .zip; zip keeps the Unix executable bits
+          z() { out="$PWD/out/$1"; shift; (cd "$1" && shift && zip -qry "$out" "$@"); }
+          chmod +x dist/sat3coind-linux-x86_64/sat3coind dist/sat3coin-qt-linux-x86_64/sat3coin-qt
+          z "sat3coind-$TAG-linux-x86_64.zip" dist/sat3coind-linux-x86_64 sat3coind
+          z "sat3coin-qt-$TAG-linux-x86_64.zip" dist/sat3coin-qt-linux-x86_64 sat3coin-qt
+          chmod +x dist/sat3coind-ubuntu18.04-x86_64/sat3coind dist/sat3coin-qt-ubuntu18.04-x86_64/sat3coin-qt
+          z "sat3coind-$TAG-ubuntu18.04-x86_64.zip" dist/sat3coind-ubuntu18.04-x86_64 sat3coind
+          z "sat3coin-qt-$TAG-ubuntu18.04-x86_64.zip" dist/sat3coin-qt-ubuntu18.04-x86_64 sat3coin-qt
+          z "sat3coin-qt-$TAG-win64.zip" dist/sat3coin-qt-windows-x86_64 sat3coin-qt.exe
+          z "sat3coind-$TAG-win64.zip" dist/sat3coind-windows-x86_64 sat3coind.exe
+          for a in arm64 x86_64; do
+            if [ ! -f "dist/sat3coind-macos-$a/sat3coind" ] || [ ! -f "dist/Sat3coin-macos-$a/Sat3coin-macos-$a.dmg" ]; then
+              echo "::warning::no macOS $a build in this run; re-run the failed jobs to add it"; continue
+            fi
+            chmod +x "dist/sat3coind-macos-$a/sat3coind"
+            z "sat3coind-$TAG-macos-$a.zip" "dist/sat3coind-macos-$a" sat3coind
+            mv "dist/Sat3coin-macos-$a/Sat3coin-macos-$a.dmg" "dist/Sat3coin-macos-$a/Sat3coin-$TAG-macos-$a.dmg"
+            z "Sat3coin-$TAG-macos-$a.zip" "dist/Sat3coin-macos-$a" "Sat3coin-$TAG-macos-$a.dmg"
+          done
+          ls -l out
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: release/*
-          generate_release_notes: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          # Either workflow (this or build-win32.yml) may get here first; the
+          # other one just uploads
+          NOTES="repo/doc/release-notes-${TAG#v}.md"
+          if [ -f "$NOTES" ]; then NOTEARGS=(--notes-file "$NOTES"); else NOTEARGS=(--generate-notes); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Sat3coin $TAG" --target "$GITHUB_SHA" "${NOTEARGS[@]}" \
+            || gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
+          gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
