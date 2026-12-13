@@ -2409,7 +2409,7 @@ bool ProcessBlock(CNode* pfrom, CBlock* pblock)
             return true; // it was the one pruned; it'll be fetched again with its parents
 
         // Ask this guy to fill in what we're missing. (STRICT_SYNC_PEER_VERSION,
-        // off for now: while still downloading the chain, only a 3.0+ wallet.)
+        // off for now: while still downloading the chain, only MIN_SYNC_PEER_VERSION or newer.)
         if (pfrom && (!STRICT_SYNC_PEER_VERSION || PeerClientVersion(pfrom) >= MIN_SYNC_PEER_VERSION || !IsInitialBlockDownload()))
         {
             pfrom->PushGetBlocks(pindexBest, GetOrphanRoot(pblock2));
@@ -3391,9 +3391,9 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv)
                 {
                     // A lone block inv for a block already on our chain from a peer
                     // that is ahead of us is the "send me getblocks" signal at the end
-                    // of a batch. 2.0.1.2 and 3.0.0 servers always name their last
-                    // proof-of-work block (17280), so asking from that block again
-                    // got nowhere. Continue from our own tip instead.
+                    // of a batch. Older servers name their last proof-of-work
+                    // block there, which can be far behind, so asking from that
+                    // block again gets nowhere. Continue from our own tip instead.
                     pfrom->PushGetBlocks(pindexBest, uint256(0));
                 }
                 else
@@ -3958,13 +3958,13 @@ bool CanSyncFrom(const CNode* pnode)
     // A full node, not a one-shot connection, not far behind us, and a
     // version that serves blocks. (How tall it is compared with the other
     // peers is up to StartSync in net.cpp.)
-    // (STRICT_SYNC_PEER_VERSION, off for now: also a 3.0+ wallet)
+    // (STRICT_SYNC_PEER_VERSION, off for now: also MIN_SYNC_PEER_VERSION or newer)
     return !pnode->fClient && !pnode->fOneShot && pnode->nVersion != 0 &&
            (!STRICT_SYNC_PEER_VERSION || PeerClientVersion(pnode) >= MIN_SYNC_PEER_VERSION) &&
            pnode->fSuccessfullyConnected &&
            (pnode->nKnownHeight > (nBestHeight - 144)) &&
            (pnode->nVersion < NOBLKS_VERSION_START ||
-            pnode->nVersion > (GetAdjustedTime() > FORK_TIME6 ? NOBLKS_VERSION_END_FORK : NOBLKS_VERSION_END));
+            pnode->nVersion >= NOBLKS_VERSION_END);
 }
 
 bool SendMessages(CNode* pto, bool fSendTrickle)

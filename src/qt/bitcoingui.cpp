@@ -229,11 +229,6 @@ BitcoinGUI::BitcoinGUI(QWidget *parent):
     // Clicking on "Sign Message" in the receive coins page sends you to the sign message tab
     connect(receiveCoinsPage, SIGNAL(signMessage(QString)), this, SLOT(gotoSignMessageTab(QString)));
 
-    // The lock button on the overview page
-    connect(overviewPage, SIGNAL(unlockWalletClicked()), unlockWalletAction, SLOT(trigger()));
-    connect(overviewPage, SIGNAL(lockWalletClicked()), lockWalletAction, SLOT(trigger()));
-    connect(overviewPage, SIGNAL(encryptWalletClicked()), encryptWalletAction, SLOT(trigger()));
-
     gotoOverviewPage();
 
     // Open at the size and place the window had when it was last closed

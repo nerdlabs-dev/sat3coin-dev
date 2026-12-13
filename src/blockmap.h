@@ -1,4 +1,4 @@
-// Copyright (c) 2026 The Elite developers
+// Copyright (c) 2026 The Elite and Sat3coin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #ifndef ELITE_BLOCKMAP_H

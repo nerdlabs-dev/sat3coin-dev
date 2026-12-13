@@ -1431,12 +1431,22 @@ bool CWallet::CreateTransaction(const vector<pair<CScript, int64_t> >& vecSend, 
                     // change transaction isn't always pay-to-bitcoin-address
                     CScript scriptChange;
 
+                    // The address of the first coin being spent, for change
+                    // back to its source
+                    CTxDestination utxoAddress = CNoDestination();
+                    if (!setCoins.empty())
+                    {
+                        const PAIRTYPE(const CWalletTx*, unsigned int)& firstCoin = *setCoins.begin();
+                        ExtractDestination(firstCoin.first->vout[firstCoin.second].scriptPubKey, utxoAddress);
+                    }
+                    bool fToSource = fReturnChangeToSource || (coinControl && coinControl->fReturnChange);
+
                     // coin control: send change to custom address
                     if (coinControl && !boost::get<CNoDestination>(&coinControl->destChange))
                         scriptChange.SetDestination(coinControl->destChange);
                     // Send change back to the address it came from, so wallet
                     // backups always hold the key for change (-returnchange=0 to disable)
-                    else if (fReturnChangeToSource && !boost::get<CNoDestination>(&utxoAddress) &&
+                    else if (fToSource && !boost::get<CNoDestination>(&utxoAddress) &&
                              ::IsMine(*this, utxoAddress))
                         scriptChange.SetDestination(utxoAddress);
 
@@ -2526,12 +2536,7 @@ bool CWallet::MultiSend()
         CReserveKey keyChange(this); // not used: change is returned to the staking address
         int64_t nFeeRet = 0;
 
-        // the payment itself must not be split; restore the user's split setting afterwards
-        // (earlier versions switched it off for good)
-        bool fSplitSaved = fSplitBlock;
-        fSplitBlock = false;
-        bool fCreated = CreateTransaction(vecSend, wtx, keyChange, nFeeRet, 1, &cControl);
-        fSplitBlock = fSplitSaved;
+        bool fCreated = CreateTransaction(vecSend, wtx, keyChange, nFeeRet, &cControl);
 
         if (!fCreated)
             printf("MultiSend createtransaction failed\n");
