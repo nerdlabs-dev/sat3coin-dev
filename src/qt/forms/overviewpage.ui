@@ -10,12 +10,6 @@
     <height>593</height>
    </rect>
   </property>
-  <property name="minimumSize">
-   <size>
-    <width>1000</width>
-    <height>0</height>
-   </size>
-  </property>
   <property name="windowTitle">
    <string>Form</string>
   </property>
@@ -54,7 +48,7 @@
        <widget class="QFrame" name="frame_4">
         <property name="minimumSize">
          <size>
-          <width>425</width>
+          <width>310</width>
           <height>0</height>
          </size>
         </property>
@@ -294,8 +288,8 @@
           <widget class="QListView" name="listTransactions">
            <property name="minimumSize">
             <size>
-             <width>415</width>
-             <height>300</height>
+             <width>300</width>
+             <height>200</height>
             </size>
            </property>
            <property name="palette">
@@ -875,7 +869,6 @@
                  </property>
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <weight>50</weight>
                    <bold>false</bold>
                   </font>
@@ -898,7 +891,6 @@
                 <widget class="QLabel" name="labelTotalText">
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <pointsize>13</pointsize>
                    <weight>50</weight>
                    <italic>false</italic>
@@ -906,7 +898,7 @@
                   </font>
                  </property>
                  <property name="styleSheet">
-                  <string notr="true">font: 13pt &quot;Ubuntu&quot;;</string>
+                  <string notr="true">font-size: 13pt;</string>
                  </property>
                  <property name="text">
                   <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;&lt;span style=&quot; font-size:12pt; font-weight:600; color:#35528d;&quot;&gt;Total:&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
@@ -983,7 +975,6 @@
                 <widget class="QLabel" name="label">
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <pointsize>13</pointsize>
                    <weight>50</weight>
                    <italic>false</italic>
@@ -991,7 +982,7 @@
                   </font>
                  </property>
                  <property name="styleSheet">
-                  <string notr="true">font: 13pt &quot;Ubuntu&quot;;</string>
+                  <string notr="true">font-size: 13pt;</string>
                  </property>
                  <property name="text">
                   <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;&lt;span style=&quot; font-size:12pt; font-weight:600; color:#35528d;&quot;&gt;Spendable:&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
@@ -1150,7 +1141,6 @@
                  </property>
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <pointsize>12</pointsize>
                    <weight>50</weight>
                    <bold>false</bold>
@@ -1407,7 +1397,6 @@
                 <widget class="QLabel" name="labelImmatureText">
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <pointsize>13</pointsize>
                    <weight>50</weight>
                    <italic>false</italic>
@@ -1415,7 +1404,7 @@
                   </font>
                  </property>
                  <property name="styleSheet">
-                  <string notr="true">font: 13pt &quot;Ubuntu&quot;;</string>
+                  <string notr="true">font-size: 13pt;</string>
                  </property>
                  <property name="text">
                   <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;&lt;span style=&quot; font-size:12pt; font-weight:600; color:#35528d;&quot;&gt;Immature:&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
@@ -1574,7 +1563,6 @@
                  </property>
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <weight>50</weight>
                    <bold>false</bold>
                   </font>
@@ -1776,7 +1764,6 @@
                  </property>
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <weight>50</weight>
                    <bold>false</bold>
                   </font>
@@ -1799,7 +1786,6 @@
                 <widget class="QLabel" name="label_6">
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <pointsize>13</pointsize>
                    <weight>50</weight>
                    <italic>false</italic>
@@ -1807,7 +1793,7 @@
                   </font>
                  </property>
                  <property name="styleSheet">
-                  <string notr="true">font: 13pt &quot;Ubuntu&quot;;</string>
+                  <string notr="true">font-size: 13pt;</string>
                  </property>
                  <property name="text">
                   <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;&lt;span style=&quot; font-size:12pt; font-weight:600; color:#35528d;&quot;&gt;Stake:&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
@@ -2003,7 +1989,6 @@
                  </property>
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <weight>50</weight>
                    <bold>false</bold>
                   </font>
@@ -2039,7 +2024,6 @@
                 <widget class="QLabel" name="label_3">
                  <property name="font">
                   <font>
-                   <family>Ubuntu</family>
                    <pointsize>13</pointsize>
                    <weight>50</weight>
                    <italic>false</italic>
@@ -2047,7 +2031,7 @@
                   </font>
                  </property>
                  <property name="styleSheet">
-                  <string notr="true">font: 13pt &quot;Ubuntu&quot;;</string>
+                  <string notr="true">font-size: 13pt;</string>
                  </property>
                  <property name="text">
                   <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;&lt;span style=&quot; font-size:12pt; font-weight:600; color:#35528d;&quot;&gt;Unconfirmed:&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>

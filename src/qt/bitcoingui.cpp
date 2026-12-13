@@ -90,8 +90,10 @@ BitcoinGUI::BitcoinGUI(QWidget *parent):
 {
     // The window can be resized (it used to open at its smallest size and
     // stay cramped); every page lays itself out to the space it gets
-    setMinimumSize(800, 580);
-    resize(960, 710);
+    // (smallest: the overview's balances, links and recent transactions side
+    // by side; the toolbar folds its last buttons into a >> menu if narrower)
+    setMinimumSize(820, 640);
+    resize(1050, 720);
     setWindowTitle(tr("Sat3coin") + QString(" %1.%2.%3.%4").arg(CLIENT_VERSION_MAJOR).arg(CLIENT_VERSION_MINOR).arg(CLIENT_VERSION_REVISION).arg(CLIENT_VERSION_BUILD));
     qApp->setStyleSheet("QMainWindow { background-image:url(:/images/res/images/background);}");
 
