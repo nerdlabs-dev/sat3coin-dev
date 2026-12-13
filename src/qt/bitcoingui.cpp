@@ -211,7 +211,7 @@ BitcoinGUI::BitcoinGUI(QWidget *parent):
     connect(syncEstimateTimer, SIGNAL(timeout()), this, SLOT(updateSyncEstimate()));
     syncEstimateTimer->start(SYNC_ESTIMATE_DELAY);
 
-    syncIconMovie = new QMovie(":/movies/update_spinner", "mng", this);
+    syncIconMovie = new QMovie(":/movies/update_spinner", "gif", this);
 
     // Clicking on a transaction on the overview page simply sends you to transaction history page
     connect(overviewPage, SIGNAL(transactionClicked(QModelIndex)), this, SLOT(gotoHistoryPage()));
