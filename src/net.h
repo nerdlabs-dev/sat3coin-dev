@@ -53,6 +53,12 @@ bool IsSyncNode(const CNode* pnode);
 int PeerClientVersion(const CNode* pnode);
 /** Stop downloading from this peer and pick another (it's skipped for nSeconds) */
 void ReleaseSyncNode(CNode* pnode, int64_t nSeconds);
+// "Find more peers": try many addresses at once instead of waiting.
+// FIND_PEERS_SEEDS: the seed nodes; FIND_PEERS_ALL: every address in peers.dat.
+// Returns false if a search is already running or the node isn't connecting out.
+enum { FIND_PEERS_SEEDS = 1, FIND_PEERS_ALL = 2 };
+bool FindMorePeersNow(int nMode);
+bool IsFindingPeers();
 /** Highest block height any connected peer is known to have (-1 if none) */
 int GetBestPeerHeight();
 /** The height peers in at least two networks agree on (a lone much taller peer
@@ -189,6 +195,7 @@ public:
     uint64_t nRecvBytes;
     double dPingTime;       // seconds, 0 if not measured yet
     double dPingWait;       // seconds since an unanswered ping was sent, 0 if none
+    double dMinPing;        // best (lowest) round trip measured, seconds; 0 if none
     std::string addrLocal;
     bool fSyncNode;
     bool fAddedNode;
@@ -237,6 +244,9 @@ public:
     uint64_t nPingNonceSent;    // nonce of the unanswered ping, 0 if none
     int64_t nPingUsecStart;     // when it was sent (microseconds)
     int64_t nPingUsecTime;      // last measured round trip (microseconds), 0 if none
+    int64_t nMinPingUsecTime;   // best (lowest) round trip measured: the peer's real
+                                // network distance. The last ping can be inflated by
+                                // blocks queued ahead of it.
     bool fPingQueued;           // send a ping on the next SendMessages
 protected:
 
@@ -257,6 +267,7 @@ public:
     int nSyncStallHeight;       // our height at the last firing
     int nSyncContinueHeight;    // our height when we last asked for the next batch unprompted
     int64_t nSyncAvoidUntil;    // don't pick this peer to sync from before this time
+    int nSyncReleases;          // times we gave up downloading from it (ReleaseSyncNode)
     bool fStartSync;            // chosen as sync peer; send it getblocks next time round
     int nStartingHeight;
     int nKnownHeight;           // highest block this peer is known to have: the height in
@@ -307,6 +318,7 @@ public:
         nPingNonceSent = 0;
         nPingUsecStart = 0;
         nPingUsecTime = 0;
+        nMinPingUsecTime = 0;
         fPingQueued = false;
         nRefCount = 0;
         hashContinue = 0;
@@ -317,6 +329,7 @@ public:
         nSyncStallHeight = -1;
         nSyncContinueHeight = -1;
         nSyncAvoidUntil = 0;
+        nSyncReleases = 0;
         fStartSync = false;
         nStartingHeight = -1;
         nKnownHeight = -1;

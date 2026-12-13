@@ -15,6 +15,8 @@ class CNodeStats;
 class TrafficGraphWidget;
 class QLabel;
 class QTableWidget;
+class QPushButton;
+class QPoint;
 class QTextBrowser;
 
 class RPCConsole: public QDialog
@@ -48,6 +50,12 @@ private slots:
     /** Peers tab: reload the peer list (only while the tab is shown) */
     void refreshPeers();
     void showPeerDetails();
+    /** Peers tab: right-click menu (Disconnect) */
+    void showPeerMenu(const QPoint &pos);
+    /** Peers tab: "Try seed nodes" and "Try all known peers" */
+    void trySeedNodes();
+    void tryAllKnownPeers();
+    void updateFindPeersButton();
     /** Network Traffic tab: read the byte totals for the graph */
     void sampleTraffic();
 
@@ -79,6 +87,8 @@ private:
     QWidget *peersTab;
     QLabel *peerSummary;
     QTableWidget *peerTable;
+    QPushButton *seedPeersButton;
+    QPushButton *allPeersButton;
     QTextBrowser *peerDetails;
     std::vector<CNodeStats> *peerStats;
     QString selectedPeer;
