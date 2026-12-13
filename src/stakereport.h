@@ -1,5 +1,5 @@
 // Copyright (c) 2014 Remy5 (original stake report)
-// Copyright (c) 2026 Elite Developers
+// Copyright (c) 2026 Sat3coin Developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //

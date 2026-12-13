@@ -11,6 +11,11 @@
 #include <QDateTime>
 #include <QTimer>
 
+// boost::bind placeholders (_1, _2, ...) are only in the global namespace in
+// old Boost releases
+#include <boost/bind/bind.hpp>
+using namespace boost::placeholders;
+
 static const int64_t nClientStartupTime = GetTime();
 
 ClientModel::ClientModel(OptionsModel *optionsModel, QObject *parent) :
@@ -19,8 +24,11 @@ ClientModel::ClientModel(OptionsModel *optionsModel, QObject *parent) :
 {
     numBlocksAtStartup = -1;
 
+    // The block count is read without locking the core (nBestHeightUI), so it
+    // can be checked 10 times a second and the number moves smoothly while
+    // syncing; updateTimer only signals when it changed
     pollTimer = new QTimer(this);
-    pollTimer->setInterval(MODEL_UPDATE_DELAY);
+    pollTimer->setInterval(LIVE_HEIGHT_DELAY);
     pollTimer->start();
     connect(pollTimer, SIGNAL(timeout()), this, SLOT(updateTimer()));
 
@@ -39,7 +47,8 @@ int ClientModel::getNumConnections() const
 
 int ClientModel::getNumBlocks() const
 {
-    return nBestHeight;
+    // the copy the core keeps for the GUI: no waiting on, or racing with, block processing
+    return nBestHeightUI;
 }
 
 int ClientModel::getNumBlocksAtStartup()
@@ -50,8 +59,9 @@ int ClientModel::getNumBlocksAtStartup()
 
 QDateTime ClientModel::getLastBlockDate() const
 {
-    if (pindexBest)
-        return QDateTime::fromTime_t(pindexBest->GetBlockTime());
+    int64_t nTime = nBestTimeUI;
+    if (nTime > 0)
+        return QDateTime::fromTime_t(nTime);
     else
         return QDateTime::fromTime_t(1393221600); // Genesis block's time
 }

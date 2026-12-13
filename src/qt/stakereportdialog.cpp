@@ -1,62 +1,62 @@
-//*****************************************************
-//
-// Dialog which report the earning made with stake over time
-// Original coding by Remy5
-//
+// Copyright (c) 2014 Remy5 (original stake report)
+// Copyright (c) 2026 Sat3coin Developers
+// Distributed under the MIT/X11 software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "stakereportdialog.h"
 #include "ui_stakereportdialog.h"
 
-#include "guiconstants.h"
 #include "walletmodel.h"
-#include "bitcoinunits.h"
-#include "bitcoinrpc.h"
 #include "optionsmodel.h"
-#include "main.h"   // for hashBestChain
+#include "bitcoinunits.h"
+#include "stakereport.h"
+#include "wallet.h"
+#include "main.h"
+#include "init.h"
 
-#include <QWidget>
-#include <QDateTime>
-#include <QTimer>
+#include <QApplication>
 #include <QClipboard>
+#include <QDateTime>
+#include <QHeaderView>
+#include <QTableWidgetItem>
+#include <QTimer>
 
-using namespace json_spirit;
-using namespace boost;
-using namespace std;
-
-struct StakePeriodRange_T {
-    int64_t Start;
-    int64_t End;
-    int64_t Total;
-    int Count;
-    string Name;
-};
-
-typedef vector<StakePeriodRange_T> vStakePeriodRange_T;
-
-extern vStakePeriodRange_T PrepareRangeForStakeReport();
-extern int GetsStakeSubTotal(vStakePeriodRange_T& aRange);
+// Refresh at most this often while new blocks come in (the report scans the
+// whole wallet); Refresh and reopening the window always update at once
+static const int STAKE_REPORT_MIN_INTERVAL = 60;
 
 StakeReportDialog::StakeReportDialog(QWidget *parent) :
     QDialog(parent),
-    ui(new Ui::StakeReportDialog)
+    ui(new Ui::StakeReportDialog),
+    model(0),
+    nLastHeight(-1),
+    nLastRefresh(0),
+    fRetry(false)
 {
     ui->setupUi(this);
 
-    QTableWidget *TableW = ui->StakeReportTable;
+    QTableWidget *table = ui->tableDays;
+    table->setRowCount(STAKE_REPORT_DAYS);
+#if QT_VERSION < 0x050000
+    table->horizontalHeader()->setResizeMode(QHeaderView::Stretch);
+#else
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+#endif
+    for (int row = 0; row < STAKE_REPORT_DAYS; row++)
+        for (int col = 0; col < 3; col++)
+        {
+            QTableWidgetItem *item = new QTableWidgetItem();
+            item->setTextAlignment(col == 0 ? Qt::AlignLeft | Qt::AlignVCenter : Qt::AlignRight | Qt::AlignVCenter);
+            table->setItem(row, col, item);
+        }
 
-    alreadyConnected = false;
+    connect(ui->buttonRefresh, SIGNAL(clicked()), this, SLOT(refresh()));
+    connect(ui->buttonCopy, SIGNAL(clicked()), this, SLOT(copyToClipboard()));
 
-    // fill the table with clone of row 0
-    for(int y=TableW->rowCount(); --y >= 1;)
-        for(int x=TableW->columnCount(); --x >= 0;)
-            TableW->setItem(y, x,
-                TableW->item(0, x)->clone());
-
-    TableW->horizontalHeader()->resizeSection(1,160);
-
-    QApplication::processEvents();
-
-    updateStakeReportNow();  // 1st update
+    // Checks every few seconds whether a refresh is due (only while shown)
+    timer = new QTimer(this);
+    connect(timer, SIGNAL(timeout()), this, SLOT(tick()));
+    timer->start(3000);
 }
 
 StakeReportDialog::~StakeReportDialog()
@@ -66,216 +66,106 @@ StakeReportDialog::~StakeReportDialog()
 
 void StakeReportDialog::setModel(WalletModel *model)
 {
-    this->ex_model = model;
-
-    if(ex_model && ex_model->getOptionsModel() && !alreadyConnected)
-    {
-        alreadyConnected = true;
-
-        connect(ex_model->getOptionsModel(), SIGNAL(displayUnitChanged(int)), this, SLOT(updateDisplayUnit(int)));
-        connect(ui->button_Refresh, SIGNAL(clicked()), this, SLOT(updateStakeReportNow()));
-        connect(ui->CopytoClipboard, SIGNAL(clicked()), this, SLOT(CopyAllToClipboard()));
-
-        disablereportupdate = GetBoolArg("-disablereportupdate");
-
-        if (!disablereportupdate)
-        {
-            QTimer *timer = new QTimer(this);
-            connect(timer, SIGNAL(timeout()), this, SLOT(updateStakeReportTimer()));
-         connect(ex_model, SIGNAL(balanceChanged(qint64, qint64, qint64, qint64)), this, SLOT(updateStakeReportbalanceChanged(qint64, qint64, qint64, qint64)));
-
-            timer->start(MODEL_UPDATE_DELAY*5);
-        }
-    }
+    this->model = model;
+    if (model && model->getOptionsModel())
+        connect(model->getOptionsModel(), SIGNAL(displayUnitChanged(int)), this, SLOT(refresh()));
 }
 
-void StakeReportDialog::updateStakeReportbalanceChanged(qint64, qint64, qint64, qint64)
+void StakeReportDialog::showEvent(QShowEvent *event)
 {
-    StakeReportDialog::updateStakeReportNow();
+    QDialog::showEvent(event);
+    refresh();
 }
 
-void StakeReportDialog::updateDisplayUnit(int)
+void StakeReportDialog::tick()
 {
-    StakeReportDialog::updateStakeReportNow();
+    if (!isVisible())
+        return;
+    // The wallet was busy last time, or new blocks came in (at most once a minute)
+    if (fRetry || (nBestHeight != nLastHeight && QDateTime::currentDateTime().toTime_t() - nLastRefresh >= STAKE_REPORT_MIN_INTERVAL))
+        refresh();
 }
 
-void StakeReportDialog::updateStakeReportTimer()
+void StakeReportDialog::refresh()
 {
-    static int lastBest = 0 ;
-    if (lastBest != nBestHeight)
-    {
-        lastBest = nBestHeight;
-        StakeReportDialog::updateStakeReport(false);
-    }
-}
-
-void StakeReportDialog::showEvent( QShowEvent* event )
-{
-    QWidget::showEvent( event );
-    StakeReportDialog::updateStakeReportNow();
-}
-
-// Extendable localtime format
-QString HalfDate(int64_t nTime, QString TimeMode="")
-{
-    QDateTime OrigDate = QDateTime::fromTime_t((qint32)nTime);
-    QString LocalDate = OrigDate.date().toString("yyyy-MM-dd");
-    if (TimeMode != "")
-        LocalDate += " " + OrigDate.toString(TimeMode);
-
-    return LocalDate;
-}
-
-// format Bitcoinvalue with all trailing zero
-QString Coin_0Pad(int nUnit, int64_t amount)
-{
-    QString result = BitcoinUnits::format(nUnit, amount);
-
-    int poin = result.indexOf(".") + 1;
-    poin += BitcoinUnits::decimals(nUnit);
-
-    return result.leftJustified(poin, '0');
-}
-
-void StakeReportDialog::updateStakeReportNow()
-{
-    updateStakeReport(true);
-}
-
-void StakeReportDialog::updateStakeReport(bool fImmediate=false)
-{
-    static vStakePeriodRange_T aRange;
-    int nItemCounted=0;
-
-    if (fImmediate) nLastReportUpdate = 0;
-
-    if (this->isHidden())
+    if (!pwalletMain)
         return;
 
-    int64_t nTook = GetTimeMillis();
-
-    // Skip report recalc if not immediate or before 5 minutes from last
-    if (GetTime() - nLastReportUpdate > 300)
+    StakeReport report;
+    // Never wait for the wallet: if it's busy (staking, a new block), say so
+    // and try again in a few seconds
+    if (!GetStakeReport(pwalletMain, report, true))
     {
-        QApplication::processEvents();
-
-        ui->TimeTook->setText(tr("Please wait..."));
-        ui->TimeTook->repaint();
-        QApplication::processEvents();
-
-        aRange = PrepareRangeForStakeReport();
-
-        // get subtotal calc
-        nItemCounted = GetsStakeSubTotal(aRange);
-
-        nLastReportUpdate = GetTime();
-
-        nTook = GetTimeMillis() - nTook;
-
+        fRetry = true;
+        ui->labelStatus->setText(tr("Wallet busy, trying again..."));
+        return;
     }
-
-    int64_t nTook2 = GetTimeMillis();
-
-    // actually update labels
-    int nDisplayUnit = BitcoinUnits::BTC;
-    if (ex_model && ex_model->getOptionsModel())
-         nDisplayUnit = ex_model->getOptionsModel()->getDisplayUnit();
-
-    ui->L_Coin->setText(BitcoinUnits::name(nDisplayUnit) + " " + tr("SubTotal"));
-
-    QTableWidget *TableW = ui->StakeReportTable;
-
-    TableW->horizontalHeaderItem(1)->setText(BitcoinUnits::name(nDisplayUnit) + " " +tr("Amount"));
-
-    int i=30;
-
-    TableW->setSortingEnabled(false);
-    for(int y=0; y<i; y++)
-    {
-       TableW->item(y,0)->setText(HalfDate(aRange[y].Start));
-       TableW->item(y,1)->setText(Coin_0Pad(nDisplayUnit, aRange[y].Total));
-       TableW->item(y,2)->setText(QString::number(aRange[y].Count));
-    }
-    TableW->setSortingEnabled(true);
-
-    ui->Amount_24H->setText(Coin_0Pad(nDisplayUnit, aRange[i].Total) + tr(" [SAT3]"));
-    ui->Stake_24H->setText(QString::number(aRange[i++].Count));
-    ui->Amount_7D->setText(Coin_0Pad(nDisplayUnit, aRange[i].Total) + tr(" [SAT3]"));
-    ui->Stake_7D->setText(QString::number(aRange[i++].Count));
-    ui->Amount_30D->setText(Coin_0Pad(nDisplayUnit, aRange[i].Total) + tr(" [SAT3]"));
-    ui->Stake_30D->setText(QString::number(aRange[i++].Count));
-    ui->Amount_365D->setText(Coin_0Pad(nDisplayUnit, aRange[i].Total) + tr(" [SAT3]"));
-    ui->Stake_365D->setText(QString::number(aRange[i++].Count));
-
-    ui->Amount_Last->setText(tr("Amount: ") + Coin_0Pad(nDisplayUnit, aRange[i].Total) + tr(" [SAT3]"));
-    ui->L_LastStakeTime->setText(tr("Latest stake date: ") + HalfDate(aRange[i].Start, "hh:mm"));
-
-    ui->Stake_Counted->setText(tr("Stakes analysed: ") + QString::number(nItemCounted));
-    if (nItemCounted)
-        ui->TimeTook->setText(tr("Last Recalc took ") + QString::number(nTook) +  "ms");
-
-    ui->TimeTook_2->setText(tr("Refresh took ") + QString::number(GetTimeMillis() -nTook2) +  "ms");
-
-    string sRefreshType = disablereportupdate ? "Manual refresh" : "Auto refresh";
-
-    string strCurr_block_info = strprintf("%s  -  %s : %6d @ %s\nhash %s\n",
-           sRefreshType.c_str(), "Current Block", nBestHeight,
-           HalfDate(pindexBest->GetBlockTime(), "hh:mm:ss").toStdString().c_str(),
-           hashBestChain.GetHex().c_str());
-
-    ui->L_CurrentBlock->setText(strCurr_block_info.c_str() );
-
+    fRetry = false;
+    nLastHeight = nBestHeight;
+    nLastRefresh = QDateTime::currentDateTime().toTime_t();
+    showReport(report);
 }
 
-QString GridGetLabelTextAt(QGridLayout * Grid, int row, int column, QString Empty = "")
+void StakeReportDialog::showReport(const StakeReport &report)
 {
-    if (Grid && Grid->itemAtPosition(row, column) &&
-            Grid->itemAtPosition(row, column)->widget())
-        return ((QLabel *) Grid->itemAtPosition(row, column)->widget())->text();
+    int unit = (model && model->getOptionsModel()) ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
+
+    // vTotals: last 24 hours, 7, 30, 365 days
+    QLabel *amounts[] = { ui->amount24h, ui->amount7d, ui->amount30d, ui->amount365d };
+    QLabel *counts[] = { ui->count24h, ui->count7d, ui->count30d, ui->count365d };
+    for (int i = 0; i < 4 && i < (int)report.vTotals.size(); i++)
+    {
+        amounts[i]->setText(BitcoinUnits::formatWithUnit(unit, report.vTotals[i].nAmount));
+        counts[i]->setText(QString::number(report.vTotals[i].nCount));
+    }
+
+    if (report.nLatestTime)
+        ui->labelLatest->setText(tr("Latest stake: %1, %2")
+            .arg(QDateTime::fromTime_t((uint)report.nLatestTime).toString("yyyy-MM-dd hh:mm"))
+            .arg(BitcoinUnits::formatWithUnit(unit, report.nLatestAmount, true)));
     else
-        return Empty;
+        ui->labelLatest->setText(tr("Latest stake: none yet"));
+
+    if (report.nMaturingCount)
+        ui->labelMaturing->setText(tr("Still maturing (included above): %1 in %n stake(s)", "", report.nMaturingCount)
+            .arg(BitcoinUnits::formatWithUnit(unit, report.nMaturingAmount)));
+    else
+        ui->labelMaturing->setText(tr("Still maturing: none"));
+
+    QTableWidget *table = ui->tableDays;
+    for (int row = 0; row < STAKE_REPORT_DAYS && row < (int)report.vDays.size(); row++)
+    {
+        const StakePeriod &day = report.vDays[row];
+        QString date = QString::fromStdString(day.strName);
+        if (row == 0)
+            date += " " + tr("(today)");
+        table->item(row, 0)->setText(date);
+        table->item(row, 1)->setText(day.nCount ? BitcoinUnits::formatWithUnit(unit, day.nAmount) : QString("-"));
+        table->item(row, 2)->setText(QString::number(day.nCount));
+    }
+
+    ui->labelStatus->setText(tr("Updated %1 at block %2, %3 stakes counted")
+        .arg(QDateTime::currentDateTime().toString("hh:mm"))
+        .arg(nLastHeight)
+        .arg(report.nStakesCounted));
 }
 
-void StakeReportDialog::CopyAllToClipboard()
+void StakeReportDialog::copyToClipboard()
 {
-    QString Repo;
+    QString text;
+    text += tr("Sat3coin stake report") + "\n";
+    text += tr("Last 24 hours") + ": " + ui->amount24h->text() + " (" + ui->count24h->text() + ")\n";
+    text += tr("Last 7 days") + ": " + ui->amount7d->text() + " (" + ui->count7d->text() + ")\n";
+    text += tr("Last 30 days") + ": " + ui->amount30d->text() + " (" + ui->count30d->text() + ")\n";
+    text += tr("Last 365 days") + ": " + ui->amount365d->text() + " (" + ui->count365d->text() + ")\n";
+    text += ui->labelLatest->text() + "\n" + ui->labelMaturing->text() + "\n\n";
 
-    Repo += "           Stake Mini Report\n";
-    Repo += "         ---------------------\n";
+    QTableWidget *table = ui->tableDays;
+    text += tr("Date") + "\t" + tr("Earned") + "\t" + tr("Stakes") + "\n";
+    for (int row = 0; row < table->rowCount(); row++)
+        text += table->item(row, 0)->text() + "\t" + table->item(row, 1)->text() + "\t" + table->item(row, 2)->text() + "\n";
+    text += "\n" + ui->labelStatus->text() + "\n";
 
-    QString  RowForm = "%1 %2 %3\n";
-
-    for(int y=0; y<ui->gridLayout->rowCount(); y++)
-    {
-        if (y == 5)
-            Repo += "\n"; //  separator line
-        else
-            Repo += RowForm
-                .arg(GridGetLabelTextAt(ui->gridLayout, y,0), -16)
-                .arg(GridGetLabelTextAt(ui->gridLayout, y,1), 16)
-                .arg(GridGetLabelTextAt(ui->gridLayout, y,2), 7);
-    }
-
-    Repo += "\n";
-
-    QTableWidget *TableW = ui->StakeReportTable;
-    RowForm = "%1, %2, %3\n";
-
-    Repo += RowForm
-        .arg(TableW->horizontalHeaderItem(0)->text(), -10)
-        .arg(TableW->horizontalHeaderItem(1)->text(), 16)
-        .arg(TableW->horizontalHeaderItem(2)->text(), 7);
-
-    for(int y=0; y<30; y++)
-    {
-        Repo += RowForm
-            .arg(TableW->item(y,0)->text(), -10)
-            .arg(TableW->item(y,1)->text(), 16)
-            .arg(TableW->item(y,2)->text(), 7);
-    }
-
-    Repo += "\n" + ui->L_CurrentBlock->text() + "\n";
-
-    QApplication::clipboard()->setText(Repo);
-
+    QApplication::clipboard()->setText(text);
+    ui->labelStatus->setText(tr("Report copied to the clipboard"));
 }

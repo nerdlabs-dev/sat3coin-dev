@@ -1,19 +1,20 @@
-//*****************************************************
+// Copyright (c) 2014 Remy5 (original stake report)
+// Copyright (c) 2026 Sat3coin Developers
+// Distributed under the MIT/X11 software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
-// Dialog which report the earning made with stake over time
-// Original coding by Remy5
-//
-
+// Stake Report: what this wallet earned from staking.
 #ifndef STAKEREPORTDIALOG_H
 #define STAKEREPORTDIALOG_H
 
 #include <QDialog>
 
 namespace Ui {
-class StakeReportDialog;
+    class StakeReportDialog;
 }
-
 class WalletModel;
+class QTimer;
+struct StakeReport;
 
 class StakeReportDialog : public QDialog
 {
@@ -24,26 +25,24 @@ public:
     ~StakeReportDialog();
 
     void setModel(WalletModel *model);
-    void showEvent(QShowEvent* event);
+
+protected:
+    void showEvent(QShowEvent *event);
 
 private:
     Ui::StakeReportDialog *ui;
-    WalletModel *ex_model;
+    WalletModel *model;
+    QTimer *timer;
+    int nLastHeight;          // chain height at the last refresh
+    qint64 nLastRefresh;      // when the report was last worked out (seconds)
+    bool fRetry;              // the wallet was busy: try again soon
 
-    qint64 nLastReportUpdate;
-    bool disablereportupdate;
-    bool alreadyConnected;
-
-    void updateStakeReport(bool fImmediate);
+    void showReport(const StakeReport &report);
 
 private slots:
-    void updateStakeReportTimer();
-
-public slots:
-    void updateStakeReportbalanceChanged(qint64, qint64, qint64, qint64);
-    void updateStakeReportNow();
-    void updateDisplayUnit(int);
-    void CopyAllToClipboard();
+    void refresh();
+    void tick();
+    void copyToClipboard();
 };
 
 #endif // STAKEREPORTDIALOG_H
